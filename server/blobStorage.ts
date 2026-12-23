@@ -12,6 +12,38 @@ const DATA_DIR = path.resolve(process.cwd(), '.data');
 const LOCAL_STORE_PATH = path.resolve(DATA_DIR, 'papers.json');
 const LOCAL_ASSETS_DIR = path.resolve(DATA_DIR, 'assets');
 
+// Remember whether the connected Vercel Blob store is public or private
+// so uploads/reads don't waste a full round-trip (and double-upload big PNGs) each time.
+let cachedBlobAccess: 'public' | 'private' | null = null;
+
+function preferredBlobAccess(): 'public' | 'private' {
+  if (process.env.BLOB_ACCESS === 'private') return 'private';
+  if (process.env.BLOB_ACCESS === 'public') return 'public';
+  return cachedBlobAccess ?? 'public';
+}
+
+function noteBlobUrlAccess(url: string | undefined) {
+  if (!url || process.env.BLOB_ACCESS) return;
+  if (url.includes('.private.blob.vercel-storage.com')) {
+    cachedBlobAccess = 'private';
+  } else if (url.includes('.public.blob.vercel-storage.com')) {
+    cachedBlobAccess = 'public';
+  }
+}
+
+export function getCachedBlobAccess(): 'public' | 'private' | null {
+  return cachedBlobAccess;
+}
+
+export function resetCachedBlobAccess(): void {
+  cachedBlobAccess = null;
+}
+
+function isAccessMismatchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /private|public|access/i.test(msg);
+}
+
 function assertConfinedDataPath(target: string): string {
   const resolved = path.resolve(target);
   if (!resolved.startsWith(DATA_DIR + path.sep)) {
@@ -351,21 +383,23 @@ async function readBlobJson(
   url: string,
   auth: BlobAuthInfo
 ): Promise<PaperProject | null> {
-  const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+  noteBlobUrlAccess(url);
+  const access = preferredBlobAccess();
   const authOpts = blobAuthOptions(auth);
   try {
     const result = await get(pathname, { access, useCache: false, ...authOpts });
     if (result && result.statusCode === 200) {
+      if (!process.env.BLOB_ACCESS) cachedBlobAccess = access;
       const text = await new Response(result.stream).text();
       return JSON.parse(text) as PaperProject;
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+    if (!process.env.BLOB_ACCESS && isAccessMismatchError(err)) {
       const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
       try {
         const result = await get(pathname, { access: altAccess, useCache: false, ...authOpts });
         if (result && result.statusCode === 200) {
+          cachedBlobAccess = altAccess;
           const text = await new Response(result.stream).text();
           return JSON.parse(text) as PaperProject;
         }
@@ -379,12 +413,22 @@ async function readBlobJson(
   return (await res.json()) as PaperProject;
 }
 
+export function isPaperSnapshotBlobPath(pathname: string): boolean {
+  if (typeof pathname !== 'string') return false;
+  if (!pathname.startsWith(PAPER_PREFIX) || !pathname.endsWith('.json')) return false;
+  const rest = pathname.slice(PAPER_PREFIX.length);
+  return !rest.includes('/') && isValidPaperId(rest.slice(0, -5));
+}
+
 export async function listPapers(): Promise<PaperSummary[]> {
   const auth = getBlobAuthInfo();
   if (auth) {
     const result = await list({ prefix: PAPER_PREFIX, ...blobAuthOptions(auth) });
     const summaries: PaperSummary[] = [];
     for (const blob of result.blobs) {
+      // Never download or JSON.parse uploaded image/binary files under .../assets/
+      if (!isPaperSnapshotBlobPath(blob.pathname)) continue;
+      noteBlobUrlAccess(blob.url);
       try {
         const paper = await readBlobJson(blob.pathname, blob.url, auth);
         if (paper && isValidPaperId(paper.id)) {
@@ -433,25 +477,29 @@ export async function savePaper(paper: PaperProject): Promise<PaperProject> {
 
   if (auth) {
     const pathname = `${PAPER_PREFIX}${record.id}.json`;
-    const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+    const authOpts = blobAuthOptions(auth);
+    const access = preferredBlobAccess();
     const putOpts = {
       contentType: 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      ...blobAuthOptions(auth),
+      ...authOpts,
     };
+    const jsonPayload = JSON.stringify(record, null, 2);
     let blob;
     try {
-      blob = await put(pathname, JSON.stringify(record, null, 2), { ...putOpts, access });
+      blob = await put(pathname, jsonPayload, { ...putOpts, access });
+      if (!process.env.BLOB_ACCESS) cachedBlobAccess = access;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+      if (!process.env.BLOB_ACCESS && isAccessMismatchError(err)) {
         const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
-        blob = await put(pathname, JSON.stringify(record, null, 2), { ...putOpts, access: altAccess });
+        blob = await put(pathname, jsonPayload, { ...putOpts, access: altAccess });
+        cachedBlobAccess = altAccess;
       } else {
         throw err;
       }
     }
+    noteBlobUrlAccess(blob.url);
     return {
       ...record,
       storageKey: pathname,
@@ -560,25 +608,37 @@ export async function saveAssetBuffer(params: {
 
   const auth = getBlobAuthInfo();
   if (auth) {
-    const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+    const authOpts = blobAuthOptions(auth);
+    // Probe access mode with a tiny metadata list when unknown so a 1.5MB+ image is never uploaded twice
+    if (!process.env.BLOB_ACCESS && !cachedBlobAccess) {
+      try {
+        const sample = await list({ prefix: PAPER_PREFIX, limit: 1, ...authOpts });
+        if (sample.blobs[0]?.url) noteBlobUrlAccess(sample.blobs[0].url);
+      } catch {
+        // Proceed with fallback retry below
+      }
+    }
+    const access = preferredBlobAccess();
     const putOpts = {
       contentType: mimeType,
       addRandomSuffix: false,
       allowOverwrite: true,
-      ...blobAuthOptions(auth),
+      ...authOpts,
     };
     let blob;
     try {
       blob = await put(storageKey, data, { ...putOpts, access });
+      if (!process.env.BLOB_ACCESS) cachedBlobAccess = access;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+      if (!process.env.BLOB_ACCESS && isAccessMismatchError(err)) {
         const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
         blob = await put(storageKey, data, { ...putOpts, access: altAccess });
+        cachedBlobAccess = altAccess;
       } else {
         throw err;
       }
     }
+    noteBlobUrlAccess(blob.url);
     return {
       storageKey,
       assetUrl: buildAssetUrl(storageKey),
@@ -608,11 +668,13 @@ export async function getAssetBuffer(
   if (!isValidAssetKey(storageKey)) return null;
   const auth = getBlobAuthInfo();
   if (auth) {
-    const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+    const access = preferredBlobAccess();
     const authOpts = blobAuthOptions(auth);
     const tryGet = async (mode: 'public' | 'private') => {
       const result = await get(storageKey, { access: mode, useCache: false, ...authOpts });
       if (!result || result.statusCode !== 200) return null;
+      if (!process.env.BLOB_ACCESS) cachedBlobAccess = mode;
+      noteBlobUrlAccess(result.blob.url);
       const ab = await new Response(result.stream).arrayBuffer();
       return {
         data: Buffer.from(ab),
@@ -623,8 +685,7 @@ export async function getAssetBuffer(
       const res = await tryGet(access);
       if (res) return res;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+      if (!process.env.BLOB_ACCESS && isAccessMismatchError(err)) {
         const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
         return await tryGet(altAccess);
       }

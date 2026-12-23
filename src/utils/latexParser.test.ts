@@ -869,3 +869,19 @@ test('individual asset keys, URLs, validation, and local buffer round-trip work 
   }
 });
 
+test('isPaperSnapshotBlobPath matches only top-level paper JSON blobs and skips asset files', async () => {
+  const { isPaperSnapshotBlobPath } = await import('../../server/blobStorage');
+  assert.equal(isPaperSnapshotBlobPath('leafpress/papers/paper-mxzf03c9-fh799.json'), true);
+  assert.equal(
+    isPaperSnapshotBlobPath('leafpress/papers/paper-mxzf03c9-fh799/assets/file-123-plot.png'),
+    false
+  );
+  assert.equal(
+    isPaperSnapshotBlobPath('leafpress/papers/paper-mxzf03c9-fh799/assets/file-123-data.json'),
+    false
+  );
+  assert.equal(isPaperSnapshotBlobPath('leafpress/papers/nested/paper.json'), false);
+  assert.equal(isPaperSnapshotBlobPath('other/paper.json'), false);
+});
+
+

@@ -96,9 +96,28 @@ async function uploadPendingAsset(
       (res.status === 413
         ? `"${file.name}" exceeds the 4 MB upload limit.`
         : rawText.slice(0, 140) || `HTTP ${res.status}`);
-    throw new Error(`Failed to upload "${file.name}" (${res.status}): ${detail}`);
+    const err = new Error(`Failed to upload "${file.name}" (${res.status}): ${detail}`) as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
   }
   return data.asset;
+}
+
+async function uploadPendingAssetWithRetry(
+  paperId: string,
+  file: PaperFile
+): Promise<{ storageKey: string; assetUrl: string; sizeBytes: number; mimeType: string }> {
+  try {
+    return await uploadPendingAsset(paperId, file);
+  } catch (err) {
+    const status = (err as { status?: number })?.status;
+    const isTransient = status === undefined || status === 429 || status >= 502;
+    if (!isTransient) throw err;
+    await new Promise((r) => setTimeout(r, 800));
+    return await uploadPendingAsset(paperId, file);
+  }
 }
 
 export default function App() {
@@ -124,6 +143,7 @@ export default function App() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string>('Draft ready');
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [splitPercent, setSplitPercent] = useState(49);
   const draggingSplitRef = useRef(false);
@@ -147,7 +167,8 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2800);
+    const isErrorToast = /fail|unable|error|could not|exceeds|too large/i.test(toast);
+    const t = setTimeout(() => setToast(null), isErrorToast ? 8000 : 2800);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -290,6 +311,7 @@ export default function App() {
         return;
       }
       setSaving(true);
+      setSaveError(null);
       setSaveMessage('Saving...');
       try {
         // Upload any pending binary/image files individually so POST /api/papers stays tiny
@@ -306,7 +328,7 @@ export default function App() {
           const pendingFile = workingFiles[idx];
           const label = `Uploading ${i + 1}/${pendingIndexes.length}...`;
           setSaveMessage(label);
-          const uploaded = await uploadPendingAsset(sourcePaper.id, pendingFile);
+          const uploaded = await uploadPendingAssetWithRetry(sourcePaper.id, pendingFile);
           workingFiles[idx] = {
             ...pendingFile,
             content: '',
@@ -348,8 +370,10 @@ export default function App() {
             (res.status === 413
               ? 'Save payload exceeded the server limit.'
               : rawText.slice(0, 140) || `HTTP ${res.status}`);
+          const errText = `Save failed (${res.status}): ${detail}`;
+          setSaveError(errText);
           setSaveMessage(`Save failed (${res.status})`);
-          showToast(`Save failed (${res.status}): ${detail}`);
+          showToast(errText);
           return;
         }
         paperRef.current = data.paper;
@@ -357,6 +381,7 @@ export default function App() {
         if (data.storage) setStorageStatus(data.storage);
         localStorage.setItem(LAST_PAPER_KEY, data.paper.id);
         setDirty(false);
+        setSaveError(null);
         setSaveMessage(data.storage?.mode === 'vercel-blob' ? 'Saved to Blob' : 'Saved');
         await refreshPapersList();
         showToast(
@@ -366,6 +391,7 @@ export default function App() {
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to reach storage API.';
+        setSaveError(msg);
         setSaveMessage('Save failed');
         showToast(msg);
       } finally {
@@ -864,7 +890,18 @@ export default function App() {
 
         <div className="flex items-center gap-3 shrink-0">
           <span className="hidden sm:inline text-xs text-[#A7AED0] whitespace-nowrap">
-            {saveMessage}
+            {saveError ? (
+              <button
+                type="button"
+                onClick={() => setStorageOpen(true)}
+                title={saveError}
+                className="text-[#FCA5A5] hover:text-[#FECACA] underline underline-offset-2 cursor-pointer"
+              >
+                {saveMessage}
+              </button>
+            ) : (
+              saveMessage
+            )}
             <span className="mx-1.5" aria-hidden="true">·</span>
             <button
               type="button"
@@ -1092,6 +1129,7 @@ export default function App() {
           paper={paper}
           storageStatus={storageStatus}
           saving={saving}
+          saveError={saveError}
           checkingStatus={checkingStorage}
           onRefreshStatus={refreshStorageStatus}
           onSaveNow={() => void handleSavePaper()}

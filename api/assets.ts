@@ -8,6 +8,12 @@ import {
 
 const MAX_RAW_BYTES = Math.floor(4.0 * 1024 * 1024);
 
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
+
 function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json');
@@ -15,7 +21,15 @@ function sendJson(res: ServerResponse, status: number, payload: unknown) {
   res.end(JSON.stringify(payload));
 }
 
-async function readRawBody(req: IncomingMessage): Promise<Buffer> {
+async function readRawBody(req: IncomingMessage & { body?: unknown }): Promise<Buffer> {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > MAX_RAW_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
+    return req.body;
+  }
+  if (req.body instanceof Uint8Array) {
+    if (req.body.byteLength > MAX_RAW_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
+    return Buffer.from(req.body);
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {

@@ -6,6 +6,7 @@ interface StorageModalProps {
   paper: PaperProject;
   storageStatus: StorageStatus;
   saving: boolean;
+  saveError?: string | null;
   checkingStatus?: boolean;
   onRefreshStatus: () => void | Promise<void>;
   onSaveNow: () => void;
@@ -16,6 +17,7 @@ export function StorageModal({
   paper,
   storageStatus,
   saving,
+  saveError = null,
   checkingStatus = false,
   onRefreshStatus,
   onSaveNow,
@@ -57,6 +59,15 @@ export function StorageModal({
         </div>
 
         <div className="p-6 space-y-5">
+          {saveError && (
+            <div
+              role="alert"
+              className="p-3 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] leading-relaxed break-words"
+            >
+              <strong className="font-semibold block mb-0.5">Last save error</strong>
+              {saveError}
+            </div>
+          )}
           <div className="flex items-start justify-between gap-4 pb-5 border-b border-[#E8ECE9]">
             <div className="flex items-start gap-3">
               {isBlob ? (
