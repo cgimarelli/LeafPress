@@ -1,4 +1,5 @@
 import type { DocumentStats, PaperFile } from '../types';
+import { resolveAssetFile } from './fileTree';
 import { renderRichPdf } from './pdfRenderer';
 import {
   parseLatexDocument,
@@ -262,22 +263,7 @@ export function lookupAssetFile(
   assets: Record<string, PaperFile> | undefined,
   src: string | undefined
 ): PaperFile | undefined {
-  if (!assets || !src) return undefined;
-  const cleaned = src.trim().replace(/^\.\//, '').replace(/\\/g, '/');
-  if (!cleaned) return undefined;
-  const lower = cleaned.toLowerCase();
-  if (assets[cleaned]) return assets[cleaned];
-  if (assets[lower]) return assets[lower];
-  const slash = lower.lastIndexOf('/');
-  if (slash !== -1) {
-    const base = lower.slice(slash + 1);
-    if (assets[base]) return assets[base];
-    const dot = base.lastIndexOf('.');
-    if (dot !== -1 && assets[base.slice(0, dot)]) return assets[base.slice(0, dot)];
-  }
-  const dot = lower.lastIndexOf('.');
-  if (dot !== -1 && assets[lower.slice(0, dot)]) return assets[lower.slice(0, dot)];
-  return undefined;
+  return resolveAssetFile(assets, src);
 }
 
 function countBlocks(blocks: LatexBlock[], predicate: (b: LatexBlock) => boolean): number {

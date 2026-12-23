@@ -855,7 +855,11 @@ export function PdfPreview({
               <img
                 src={asset.content}
                 alt={block.src || `Figure ${block.number ?? ''}`}
-                className="mx-auto max-w-[88%] max-h-[420px] object-contain block"
+                style={{
+                  width: block.widthFrac ? `${Math.round(block.widthFrac * 100)}%` : '85%',
+                  maxWidth: '100%',
+                }}
+                className="mx-auto max-h-[680px] object-contain block"
               />
             ) : (
               <div className="mx-auto max-w-[85%] rounded border border-dashed border-[#C1C7DC] bg-[#F7F8FC] py-7 px-6 flex flex-col items-center justify-center text-center gap-2">

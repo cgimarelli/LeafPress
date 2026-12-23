@@ -117,13 +117,97 @@ export function isBinaryFile(file: Pick<PaperFile, 'language' | 'encoding'>): bo
 }
 
 export function isSafeImageDataUrl(value: string): boolean {
-  return /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon|tiff);base64,[A-Za-z0-9+/=]+$/.test(
+  return /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon|tiff);base64,[A-Za-z0-9+/=\s]+$/i.test(
     value
   );
 }
 
 export function isSafePdfDataUrl(value: string): boolean {
-  return /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/.test(value);
+  return /^data:application\/pdf;base64,[A-Za-z0-9+/=\s]+$/i.test(value);
+}
+
+/**
+ * Resolves a LaTeX \includegraphics target against uploaded asset files.
+ * Tries exact path, case-insensitive path, extensionless path, basename,
+ * and (only if no direct match exists) stripping a leading numeric prefix
+ * such as "1-fig1_..." vs "fig1_...".
+ */
+export function resolveAssetFile(
+  assets: Record<string, PaperFile> | undefined,
+  src: string | undefined
+): PaperFile | undefined {
+  if (!assets || !src) return undefined;
+  const cleaned = src.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  if (!cleaned) return undefined;
+  const lower = cleaned.toLowerCase();
+
+  // 1. Exact & case-insensitive path match
+  if (assets[cleaned]) return assets[cleaned];
+  if (assets[lower]) return assets[lower];
+
+  // 2. Path without extension
+  const dotPath = lower.lastIndexOf('.');
+  const slash = lower.lastIndexOf('/');
+  if (dotPath > slash && assets[lower.slice(0, dotPath)]) {
+    return assets[lower.slice(0, dotPath)];
+  }
+
+  // 3. Basename & extensionless basename match
+  const base = slash !== -1 ? lower.slice(slash + 1) : lower;
+  const baseDot = base.lastIndexOf('.');
+  const baseStem = baseDot !== -1 ? base.slice(0, baseDot) : base;
+  if (assets[base]) return assets[base];
+  if (assets[baseStem]) return assets[baseStem];
+
+  // 4. Leading numeric prefix fallback (e.g. "Figures/1-fig1_plot.png" <-> "Figures/fig1_plot.png")
+  const strippedBase = base.replace(/^\d+[-_]+/, '');
+  const strippedStem = baseStem.replace(/^\d+[-_]+/, '');
+  if (strippedBase && strippedBase !== base) {
+    if (assets[strippedBase]) return assets[strippedBase];
+    if (strippedStem && assets[strippedStem]) return assets[strippedStem];
+  }
+  const seen = new Set<string>();
+  const matches: PaperFile[] = [];
+  for (const file of Object.values(assets)) {
+    if (seen.has(file.id)) continue;
+    seen.add(file.id);
+    const fBase = getFileBaseName(file.name).toLowerCase();
+    const fDot = fBase.lastIndexOf('.');
+    const fStem = fDot !== -1 ? fBase.slice(0, fDot) : fBase;
+    const fStrippedBase = fBase.replace(/^\d+[-_]+/, '');
+    const fStrippedStem = fStem.replace(/^\d+[-_]+/, '');
+    if (
+      (strippedBase && fStrippedBase === strippedBase) ||
+      (strippedStem && fStrippedStem === strippedStem)
+    ) {
+      matches.push(file);
+    }
+  }
+  if (matches.length === 1) return matches[0];
+
+  return undefined;
+}
+
+/**
+ * Extracts fractional width (0.1..1.0) from \includegraphics[...] options
+ * like "width=0.96\textwidth", "width=0.8\linewidth", or "width=85%".
+ */
+export function parseIncludeGraphicsWidthFraction(options: string | undefined): number | undefined {
+  if (!options) return undefined;
+  const relMatch = options.match(/width\s*=\s*([0-9]*\.?[0-9]+)\s*\\(?:text|line|column)width/i);
+  if (relMatch) {
+    const val = parseFloat(relMatch[1]);
+    if (Number.isFinite(val) && val > 0) return Math.min(1, Math.max(0.1, val));
+  }
+  if (/width\s*=\s*\\(?:text|line|column)width/i.test(options)) {
+    return 1;
+  }
+  const pctMatch = options.match(/width\s*=\s*([0-9]*\.?[0-9]+)\s*%/i);
+  if (pctMatch) {
+    const val = parseFloat(pctMatch[1]) / 100;
+    if (Number.isFinite(val) && val > 0) return Math.min(1, Math.max(0.1, val));
+  }
+  return undefined;
 }
 
 export function formatBytes(bytes: number): string {

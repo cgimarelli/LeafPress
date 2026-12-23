@@ -8,30 +8,9 @@ import type {
   TitleFormatSpec,
 } from './latexParser';
 import type { PaperFile } from '../types';
+import { resolveAssetFile } from './fileTree';
 import { preprocessMathLatex } from './latexMacros';
 import { parseTikzPicture } from './tikzRenderer';
-
-function findAssetForSrc(
-  assets: Record<string, PaperFile> | undefined,
-  src: string | undefined
-): PaperFile | undefined {
-  if (!assets || !src) return undefined;
-  const cleaned = src.trim().replace(/^\.\//, '').replace(/\\/g, '/');
-  if (!cleaned) return undefined;
-  const lower = cleaned.toLowerCase();
-  if (assets[cleaned]) return assets[cleaned];
-  if (assets[lower]) return assets[lower];
-  const slash = lower.lastIndexOf('/');
-  if (slash !== -1) {
-    const base = lower.slice(slash + 1);
-    if (assets[base]) return assets[base];
-    const dot = base.lastIndexOf('.');
-    if (dot !== -1 && assets[base.slice(0, dot)]) return assets[base.slice(0, dot)];
-  }
-  const dot = lower.lastIndexOf('.');
-  if (dot !== -1 && assets[lower.slice(0, dot)]) return assets[lower.slice(0, dot)];
-  return undefined;
-}
 
 export interface PaperDimensions {
   id: 'a4' | 'letter' | 'legal' | 'a5' | 'b5';
@@ -1396,7 +1375,7 @@ export function renderRichPdf(
         }
 
         case 'figure': {
-          const asset = findAssetForSrc(assets, block.src);
+          const asset = resolveAssetFile(assets, block.src);
           let embedded = false;
           if (asset && asset.language === 'image') {
             const match = asset.content.match(/^data:image\/(png|jpe?g|webp);base64,/i);
@@ -1405,8 +1384,8 @@ export function renderRichPdf(
               try {
                 const props = doc.getImageProperties(asset.content);
                 if (props.width > 0 && props.height > 0) {
-                  const maxW = availWidth * 0.85;
-                  const maxH = Math.min(pageHeight - marginTop - marginBottom - 20, 120);
+                  const maxW = availWidth * (block.widthFrac ?? 0.85);
+                  const maxH = Math.min(pageHeight - marginTop - marginBottom - 22, 165);
                   let drawW = maxW;
                   let drawH = (props.height / props.width) * drawW;
                   if (drawH > maxH) {

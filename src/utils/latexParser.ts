@@ -66,7 +66,7 @@ export type LatexBlock =
   | { type: 'math'; line: number; latex: string; numbered: boolean; number?: number; label?: string }
   | { type: 'list'; line: number; ordered: boolean; description?: boolean; items: InlineNode[][]; labels?: InlineNode[][] }
   | { type: 'table'; line: number; caption?: InlineNode[]; label?: string; number?: number; align: string[]; rows: InlineNode[][][] }
-  | { type: 'figure'; line: number; caption?: InlineNode[]; label?: string; number?: number; src?: string }
+  | { type: 'figure'; line: number; caption?: InlineNode[]; label?: string; number?: number; src?: string; widthFrac?: number }
   | { type: 'theorem'; line: number; kind: string; title?: string; number?: number; paragraphs: InlineNode[][] }
   | { type: 'quote'; line: number; paragraphs: InlineNode[][] }
   | { type: 'verbatim'; line: number; code: string }
@@ -1940,14 +1940,32 @@ export function parseLatexDocument(
                       number: figNum,
                     });
                   } else {
-                    const imgMatch = envContent.match(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/);
+                    const imgMatch = envContent.match(/\\includegraphics(?:\[([^\]]*)\])?\{([^}]+)\}/);
+                    let widthFrac: number | undefined;
+                    const imgOpts = imgMatch?.[1];
+                    if (imgOpts) {
+                      const rel = imgOpts.match(/width\s*=\s*([0-9]*\.?[0-9]+)\s*\\(?:text|line|column)width/i);
+                      if (rel) {
+                        const v = parseFloat(rel[1]);
+                        if (Number.isFinite(v) && v > 0) widthFrac = Math.min(1, Math.max(0.1, v));
+                      } else if (/width\s*=\s*\\(?:text|line|column)width/i.test(imgOpts)) {
+                        widthFrac = 1;
+                      } else {
+                        const pct = imgOpts.match(/width\s*=\s*([0-9]*\.?[0-9]+)\s*%/i);
+                        if (pct) {
+                          const v = parseFloat(pct[1]) / 100;
+                          if (Number.isFinite(v) && v > 0) widthFrac = Math.min(1, Math.max(0.1, v));
+                        }
+                      }
+                    }
                     blocks.push({
                       type: 'figure',
                       line,
                       caption,
                       label,
                       number: figNum,
-                      src: imgMatch ? imgMatch[1].trim() : undefined,
+                      src: imgMatch ? imgMatch[2].trim() : undefined,
+                      ...(widthFrac !== undefined ? { widthFrac } : {}),
                     });
                   }
                 } else if (envName === 'tikzpicture') {

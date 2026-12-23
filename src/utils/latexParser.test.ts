@@ -699,3 +699,71 @@ test('all file types classify cleanly, buildAssetMap resolves \\includegraphics 
     assert.equal(validated.data.files[2].encoding, 'base64');
   }
 });
+
+test('resolveAssetFile handles numeric-prefix filename differences and parser preserves \\includegraphics width', async () => {
+  const { buildAssetMap, lookupAssetFile } = await import('./exporters');
+
+  const png =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const files = [
+    {
+      id: 'fig1',
+      name: 'Figures/fig1_hybrid_substrate_and_holonomy.png',
+      language: 'image' as const,
+      encoding: 'base64' as const,
+      mimeType: 'image/png',
+      updatedAt: '',
+      content: png,
+    },
+    {
+      id: 'fig2',
+      name: 'Figures/2-fig2_potential.png',
+      language: 'image' as const,
+      encoding: 'base64' as const,
+      mimeType: 'image/png',
+      updatedAt: '',
+      content: png,
+    },
+  ];
+  const assets = buildAssetMap(files);
+  // Matches LaTeX "1-fig1_..." to uploaded "fig1_..."
+  assert.equal(
+    lookupAssetFile(assets, 'Figures/1-fig1_hybrid_substrate_and_holonomy.png')?.id,
+    'fig1'
+  );
+  // And matches LaTeX "fig2_potential.png" to uploaded "2-fig2_potential.png"
+  assert.equal(lookupAssetFile(assets, 'Figures/fig2_potential.png')?.id, 'fig2');
+
+  // Exact match always wins when both exist
+  const both = buildAssetMap([
+    ...files,
+    {
+      id: 'fig1-prefixed',
+      name: 'Figures/1-fig1_hybrid_substrate_and_holonomy.png',
+      language: 'image' as const,
+      encoding: 'base64' as const,
+      mimeType: 'image/png',
+      updatedAt: '',
+      content: png,
+    },
+  ]);
+  assert.equal(
+    lookupAssetFile(both, 'Figures/1-fig1_hybrid_substrate_and_holonomy.png')?.id,
+    'fig1-prefixed'
+  );
+
+  // Parser extracts width=0.96\textwidth -> widthFrac: 0.96
+  const doc = parseLatexDocument(`
+\\begin{document}
+\\begin{figure}[htbp]
+\\centering
+\\includegraphics[width=0.96\\textwidth]{Figures/1-fig1_hybrid_substrate_and_holonomy.png}
+\\caption{Hybrid field substrate.}
+\\end{figure}
+\\end{document}
+`);
+  const fig = doc.blocks.find((b) => b.type === 'figure');
+  assert.ok(fig && fig.type === 'figure');
+  assert.equal(fig.src, 'Figures/1-fig1_hybrid_substrate_and_holonomy.png');
+  assert.equal(fig.widthFrac, 0.96);
+});
