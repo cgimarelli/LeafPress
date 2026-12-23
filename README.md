@@ -1,11 +1,25 @@
-<div align="center">
+# LeafPress — Overleaf-Style LaTeX Editor
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+An Overleaf-inspired LaTeX editor with a multi-file workspace, syntax highlighting, live academic preview with KaTeX math rendering, Vercel Blob paper storage, and instant downloads in **PDF**, **LaTeX (`.tex`)**, and **Plain Text (`.txt`)** formats.
 
-  <h1>Built with AI Studio</h2>
+## Local Development
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+```bash
+npm install
+npm run dev
+```
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+When `BLOB_READ_WRITE_TOKEN` is not set, papers are stored locally in `.data/papers.json` so you can draft, save, reload, and export immediately.
 
-</div>
+## Deploying to GitHub, Vercel & Vercel Blob
+
+1. **Export to GitHub** and push this repository.
+2. **Import into Vercel** from GitHub (`Build Command: npm run build`, `Output Directory: dist`).
+3. **Create a Vercel Blob Store** inside your Vercel project (**Storage → Create Database → Blob**) and connect it to your project.
+4. Vercel automatically injects `BLOB_READ_WRITE_TOKEN` into your environment variables. Redeploy once, and LeafPress automatically switches from local workspace storage to **Vercel Blob** (`leafpress/papers/<id>.json`).
+
+## Environment Variables
+
+See `.env.example`:
+
+- `BLOB_READ_WRITE_TOKEN` — Server-side read/write token provided by Vercel Blob. Never prefix this variable with `VITE_`.

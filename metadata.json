@@ -1,0 +1,6 @@
+{
+  "name": "LeafPress LaTeX Editor",
+  "description": "An Overleaf-inspired LaTeX editor with live academic preview, Vercel Blob storage, and PDF, LaTeX, and plain text exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
