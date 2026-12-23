@@ -4,10 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   deletePaper,
+  getAssetBuffer,
   getPaperById,
   getStorageStatus,
+  isValidAssetKey,
   isValidPaperId,
   listPapers,
+  saveAssetBuffer,
   savePaper,
   validatePaperInput,
 } from './server/blobStorage.ts';
@@ -15,7 +18,8 @@ import {
 const PORT = Number(process.env.PORT) || 3000;
 const app = express();
 
-app.use(express.json({ limit: '2mb' }));
+app.use('/api/assets', express.raw({ type: '*/*', limit: '4mb' }));
+app.use(express.json({ limit: '4mb' }));
 
 // Disable caching for API responses so saved paper state is always fresh
 app.use('/api', (_req, res, next) => {
@@ -25,6 +29,74 @@ app.use('/api', (_req, res, next) => {
 
 app.get('/api/storage-status', (_req, res) => {
   res.json(getStorageStatus());
+});
+
+app.get('/api/assets', async (req, res) => {
+  const key = typeof req.query.key === 'string' ? req.query.key : '';
+  if (!isValidAssetKey(key)) {
+    res.status(400).json({ error: 'Invalid asset key.' });
+    return;
+  }
+  try {
+    const asset = await getAssetBuffer(key);
+    if (!asset) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+    const lowerMime = asset.mimeType.toLowerCase();
+    const isHtmlLike =
+      lowerMime.includes('html') ||
+      lowerMime.includes('javascript') ||
+      (lowerMime.includes('xml') && !lowerMime.includes('svg'));
+    res.setHeader('Content-Type', asset.mimeType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', 'sandbox');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    if (isHtmlLike) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+    res.status(200).send(asset.data);
+  } catch (err) {
+    console.error('Failed to load asset:', err);
+    res.status(500).json({ error: 'Unable to load asset.' });
+  }
+});
+
+app.post('/api/assets', async (req, res) => {
+  const paperId = typeof req.query.paperId === 'string' ? req.query.paperId : '';
+  const fileId = typeof req.query.fileId === 'string' ? req.query.fileId : '';
+  const name = typeof req.query.name === 'string' ? req.query.name : '';
+  const rawCt = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
+  const mimeType = (rawCt.split(';')[0] || (typeof req.query.mimeType === 'string' ? req.query.mimeType : '') || 'application/octet-stream').trim();
+
+  if (!isValidPaperId(paperId) || !isValidPaperId(fileId) || !name.trim()) {
+    res.status(400).json({ error: 'Missing or invalid paperId, fileId, or filename.' });
+    return;
+  }
+
+  const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  try {
+    const saved = await saveAssetBuffer({
+      paperId,
+      fileId,
+      filename: name,
+      mimeType,
+      data,
+    });
+    res.status(201).json({ asset: saved });
+  } catch (err) {
+    const code = err instanceof Error ? err.message : '';
+    if (code === 'PAYLOAD_TOO_LARGE') {
+      res.status(413).json({ error: 'Asset exceeds the 4 MB per-file upload limit.' });
+      return;
+    }
+    if (code === 'EMPTY_ASSET' || code.startsWith('INVALID_')) {
+      res.status(400).json({ error: 'Invalid asset payload.' });
+      return;
+    }
+    console.error('Failed to store asset:', err);
+    res.status(500).json({ error: 'Unable to store asset.' });
+  }
 });
 
 app.get('/api/papers', async (_req, res) => {

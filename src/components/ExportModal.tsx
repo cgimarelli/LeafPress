@@ -20,6 +20,19 @@ import {
   sanitizeFilename,
   triggerTextDownload,
 } from '../utils/exporters';
+import { isSafeAssetUrl } from '../utils/fileTree';
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Failed to encode asset.'));
+    };
+    reader.onerror = () => reject(new Error('Failed to read asset.'));
+    reader.readAsDataURL(blob);
+  });
+}
 
 interface ExportModalProps {
   paperTitle: string;
@@ -45,18 +58,45 @@ export function ExportModal({
   );
   const [bundleIncludes, setBundleIncludes] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   const mainSource =
     files.find((f) => f.name === mainFile)?.content ?? files[0]?.content ?? '';
   const fileMap = buildFileMap(files);
-  const assetMap = buildAssetMap(files);
 
   const resolvedBase = exportName.trim() || 'paper';
 
-  const handleDownloadPdf = () => {
-    const filename = sanitizeFilename(resolvedBase, 'pdf');
-    generateAndDownloadPdf(parsed, filename, assetMap);
-    onNotify(`Downloaded ${filename}`);
+  const handleDownloadPdf = async () => {
+    setExportingPdf(true);
+    try {
+      const hydratedFiles = await Promise.all(
+        files.map(async (f) => {
+          if (
+            f.language === 'image' &&
+            !f.content.startsWith('data:') &&
+            isSafeAssetUrl(f.assetUrl)
+          ) {
+            try {
+              const res = await fetch(f.assetUrl);
+              if (res.ok) {
+                const blob = await res.blob();
+                const dataUrl = await blobToDataUrl(blob);
+                return { ...f, content: dataUrl };
+              }
+            } catch {
+              // Skip failed image fetch and continue exporting the PDF
+            }
+          }
+          return f;
+        })
+      );
+      const resolvedAssetMap = buildAssetMap(hydratedFiles);
+      const filename = sanitizeFilename(resolvedBase, 'pdf');
+      generateAndDownloadPdf(parsed, filename, resolvedAssetMap);
+      onNotify(`Downloaded ${filename}`);
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const handleDownloadTex = () => {
@@ -152,11 +192,12 @@ export function ExportModal({
               </div>
               <button
                 type="button"
-                onClick={handleDownloadPdf}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#5B3BA8] hover:bg-[#4A2E8C] rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                disabled={exportingPdf}
+                onClick={() => void handleDownloadPdf()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#5B3BA8] hover:bg-[#4A2E8C] disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                Download PDF
+                {exportingPdf ? 'Preparing PDF...' : 'Download PDF'}
               </button>
             </div>
 

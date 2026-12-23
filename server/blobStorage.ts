@@ -7,8 +7,10 @@ const PAPER_PREFIX = 'leafpress/papers/';
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_FILES = 50;
 const MAX_FILE_BYTES = Math.floor(2.6 * 1024 * 1024);
+const MAX_ASSET_BYTES = Math.floor(4.0 * 1024 * 1024);
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const LOCAL_STORE_PATH = path.resolve(DATA_DIR, 'papers.json');
+const LOCAL_ASSETS_DIR = path.resolve(DATA_DIR, 'assets');
 
 function assertConfinedDataPath(target: string): string {
   const resolved = path.resolve(target);
@@ -122,6 +124,47 @@ export function isSafeFileName(name: string): boolean {
   return trimmed.split('/').every((seg) => seg.length > 0 && /^[a-zA-Z0-9._ -]+$/.test(seg));
 }
 
+export function isValidAssetKey(key: string): boolean {
+  if (typeof key !== 'string') return false;
+  const trimmed = key.trim();
+  if (!trimmed.startsWith(PAPER_PREFIX) || trimmed.length > 260) return false;
+  if (
+    trimmed.includes('..') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\0') ||
+    trimmed.includes('//') ||
+    trimmed.endsWith('/')
+  ) {
+    return false;
+  }
+  const parts = trimmed.split('/');
+  // leafpress / papers / <paperId> / assets / <filename>
+  return (
+    parts.length === 5 &&
+    parts[0] === 'leafpress' &&
+    parts[1] === 'papers' &&
+    isValidPaperId(parts[2]) &&
+    parts[3] === 'assets' &&
+    /^[a-zA-Z0-9._-]+$/.test(parts[4])
+  );
+}
+
+export function isSafeAssetUrl(url: string): boolean {
+  if (typeof url !== 'string') return false;
+  if (!url.startsWith('/api/assets?key=')) return false;
+  try {
+    const parsed = new URL(url, 'http://localhost');
+    const key = parsed.searchParams.get('key') ?? '';
+    return isValidAssetKey(key);
+  } catch {
+    return false;
+  }
+}
+
+export function buildAssetUrl(storageKey: string): string {
+  return `/api/assets?key=${encodeURIComponent(storageKey)}`;
+}
+
 function estimateWordCount(paper: PaperProject): number {
   const main =
     paper.files.find((f) => f.name === paper.mainFile && f.language !== 'image' && f.language !== 'binary') ??
@@ -224,6 +267,15 @@ export function validatePaperInput(input: unknown): { ok: true; data: PaperProje
         ? Math.round(f.sizeBytes)
         : undefined;
 
+    const storageKey =
+      typeof f.storageKey === 'string' && isValidAssetKey(f.storageKey) ? f.storageKey.trim() : undefined;
+    const assetUrl =
+      typeof f.assetUrl === 'string' && isSafeAssetUrl(f.assetUrl)
+        ? f.assetUrl.trim()
+        : storageKey
+        ? buildAssetUrl(storageKey)
+        : undefined;
+
     const fileId = typeof f.id === 'string' && isValidPaperId(f.id) ? f.id : `${rawId}-f${i + 1}`;
     files.push({
       id: fileId,
@@ -233,6 +285,8 @@ export function validatePaperInput(input: unknown): { ok: true; data: PaperProje
       ...(encoding ? { encoding } : {}),
       ...(mimeType ? { mimeType } : {}),
       ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+      ...(storageKey ? { storageKey } : {}),
+      ...(assetUrl ? { assetUrl } : {}),
       updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : now,
     });
   }
@@ -423,8 +477,22 @@ export async function deletePaper(id: string): Promise<boolean> {
 
   if (auth) {
     const pathname = `${PAPER_PREFIX}${id}.json`;
+    const authOpts = blobAuthOptions(auth);
     try {
-      await del(pathname, blobAuthOptions(auth));
+      await del(pathname, authOpts);
+      // Also remove any uploaded asset blobs belonging solely to this paper
+      try {
+        const assetPrefix = `${PAPER_PREFIX}${id}/assets/`;
+        const assetList = await list({ prefix: assetPrefix, ...authOpts });
+        if (assetList.blobs.length > 0) {
+          await del(
+            assetList.blobs.map((b) => b.url),
+            authOpts
+          );
+        }
+      } catch {
+        // Non-fatal cleanup error; paper JSON is already removed
+      }
       return true;
     } catch {
       return false;
@@ -437,5 +505,149 @@ export async function deletePaper(id: string): Promise<boolean> {
   }
   delete store[id];
   await writeLocalStore(store);
+  try {
+    const localAssets = assertConfinedDataPath(path.resolve(LOCAL_ASSETS_DIR, id));
+    await fs.rm(localAssets, { recursive: true, force: true });
+  } catch {
+    // Optional local asset folder cleanup
+  }
   return true;
+}
+
+export interface StoredAssetResult {
+  storageKey: string;
+  assetUrl: string;
+  blobUrl?: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+function sanitizeAssetSegment(name: string): string {
+  const base = path.posix.basename(name.replace(/\\/g, '/')).trim();
+  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.+/g, '.').slice(0, 96);
+  return cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'asset.bin';
+}
+
+export async function saveAssetBuffer(params: {
+  paperId: string;
+  fileId: string;
+  filename: string;
+  mimeType: string;
+  data: Buffer;
+}): Promise<StoredAssetResult> {
+  const { paperId, fileId, filename, data } = params;
+  if (!isValidPaperId(paperId)) {
+    throw new Error('INVALID_PAPER_ID');
+  }
+  if (!isValidPaperId(fileId)) {
+    throw new Error('INVALID_FILE_ID');
+  }
+  if (!Buffer.isBuffer(data) || data.length === 0) {
+    throw new Error('EMPTY_ASSET');
+  }
+  if (data.length > MAX_ASSET_BYTES) {
+    throw new Error('PAYLOAD_TOO_LARGE');
+  }
+  const safeBase = sanitizeAssetSegment(filename);
+  const storageKey = `${PAPER_PREFIX}${paperId}/assets/${fileId}-${safeBase}`;
+  if (!isValidAssetKey(storageKey)) {
+    throw new Error('INVALID_ASSET_KEY');
+  }
+  const mimeType =
+    typeof params.mimeType === 'string' && /^[a-zA-Z0-9!#$&^_.+-]+\/[a-zA-Z0-9!#$&^_.+-]+$/.test(params.mimeType.trim())
+      ? params.mimeType.trim()
+      : 'application/octet-stream';
+
+  const auth = getBlobAuthInfo();
+  if (auth) {
+    const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+    const putOpts = {
+      contentType: mimeType,
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      ...blobAuthOptions(auth),
+    };
+    let blob;
+    try {
+      blob = await put(storageKey, data, { ...putOpts, access });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+        const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
+        blob = await put(storageKey, data, { ...putOpts, access: altAccess });
+      } else {
+        throw err;
+      }
+    }
+    return {
+      storageKey,
+      assetUrl: buildAssetUrl(storageKey),
+      blobUrl: blob.url,
+      sizeBytes: data.length,
+      mimeType,
+    };
+  }
+
+  const localPath = assertConfinedDataPath(
+    path.resolve(LOCAL_ASSETS_DIR, paperId, `${fileId}-${safeBase}`)
+  );
+  await fs.mkdir(path.dirname(localPath), { recursive: true });
+  await fs.writeFile(localPath, data);
+  await fs.writeFile(`${localPath}.mime`, mimeType, 'utf8');
+  return {
+    storageKey,
+    assetUrl: buildAssetUrl(storageKey),
+    sizeBytes: data.length,
+    mimeType,
+  };
+}
+
+export async function getAssetBuffer(
+  storageKey: string
+): Promise<{ data: Buffer; mimeType: string } | null> {
+  if (!isValidAssetKey(storageKey)) return null;
+  const auth = getBlobAuthInfo();
+  if (auth) {
+    const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+    const authOpts = blobAuthOptions(auth);
+    const tryGet = async (mode: 'public' | 'private') => {
+      const result = await get(storageKey, { access: mode, useCache: false, ...authOpts });
+      if (!result || result.statusCode !== 200) return null;
+      const ab = await new Response(result.stream).arrayBuffer();
+      return {
+        data: Buffer.from(ab),
+        mimeType: result.blob.contentType || 'application/octet-stream',
+      };
+    };
+    try {
+      const res = await tryGet(access);
+      if (res) return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+        const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
+        return await tryGet(altAccess);
+      }
+      throw err;
+    }
+    return null;
+  }
+
+  const parts = storageKey.split('/');
+  const paperId = parts[2];
+  const filePart = parts[4];
+  const localPath = assertConfinedDataPath(path.resolve(LOCAL_ASSETS_DIR, paperId, filePart));
+  try {
+    const data = await fs.readFile(localPath);
+    let mimeType = 'application/octet-stream';
+    try {
+      mimeType = (await fs.readFile(`${localPath}.mime`, 'utf8')).trim() || mimeType;
+    } catch {
+      // Optional mime sidecar
+    }
+    return { data, mimeType };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
 }

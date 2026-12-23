@@ -126,6 +126,54 @@ export function isSafePdfDataUrl(value: string): boolean {
   return /^data:application\/pdf;base64,[A-Za-z0-9+/=\s]+$/i.test(value);
 }
 
+export function isSafeAssetUrl(value: string | undefined): value is string {
+  if (!value || !value.startsWith('/api/assets?key=')) return false;
+  try {
+    const parsed = new URL(value, 'http://localhost');
+    const key = (parsed.searchParams.get('key') ?? '').trim();
+    if (!key.startsWith('leafpress/papers/') || key.length > 260) return false;
+    if (
+      key.includes('..') ||
+      key.includes('\\') ||
+      key.includes('\0') ||
+      key.includes('//') ||
+      key.endsWith('/')
+    ) {
+      return false;
+    }
+    const parts = key.split('/');
+    return (
+      parts.length === 5 &&
+      parts[0] === 'leafpress' &&
+      parts[1] === 'papers' &&
+      /^[a-zA-Z0-9_-]{1,64}$/.test(parts[2]) &&
+      parts[3] === 'assets' &&
+      /^[a-zA-Z0-9._-]+$/.test(parts[4])
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getFileRenderUrl(
+  file: Pick<PaperFile, 'language' | 'content' | 'assetUrl' | 'mimeType' | 'name'>
+): string | null {
+  if (isSafeAssetUrl(file.assetUrl)) {
+    return file.assetUrl;
+  }
+  if (file.language === 'image' && isSafeImageDataUrl(file.content)) {
+    return file.content;
+  }
+  const isPdf =
+    file.language === 'binary' &&
+    (file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
+  if (isPdf && isSafePdfDataUrl(file.content)) {
+    return file.content;
+  }
+  return null;
+}
+
+
 /**
  * Resolves a LaTeX \includegraphics target against uploaded asset files.
  * Tries exact path, case-insensitive path, extensionless path, basename,

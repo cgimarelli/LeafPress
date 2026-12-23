@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { DiagnosticItem, PaperFile } from '../types';
 import { lookupAssetFile } from '../utils/exporters';
-import { isSafeImageDataUrl } from '../utils/fileTree';
+import { getFileRenderUrl } from '../utils/fileTree';
 import { preprocessMathLatex } from '../utils/latexMacros';
 import type {
   FontSizeToken,
@@ -848,12 +848,12 @@ export function PdfPreview({
 
       case 'figure': {
         const asset = lookupAssetFile(assets, block.src);
-        const hasImg = asset && asset.language === 'image' && isSafeImageDataUrl(asset.content);
+        const imgSrc = asset && asset.language === 'image' ? getFileRenderUrl(asset) : null;
         return (
           <figure key={bKey} className="my-5 break-inside-avoid">
-            {hasImg ? (
+            {imgSrc ? (
               <img
-                src={asset.content}
+                src={imgSrc}
                 alt={block.src || `Figure ${block.number ?? ''}`}
                 style={{
                   width: block.widthFrac ? `${Math.round(block.widthFrac * 100)}%` : '85%',

@@ -30,6 +30,7 @@ import {
   getFileDir,
   inferLanguageFromName,
   isBinaryFile,
+  isSafeAssetUrl,
   joinFilePath,
   moveFilesToFolder,
   renameFolderPath,
@@ -54,6 +55,50 @@ function nowTimeLabel(): string {
     minute: '2-digit',
     second: '2-digit',
   });
+}
+
+async function readJsonResponse<T>(res: Response): Promise<{ data: T | null; rawText: string }> {
+  const rawText = await res.text();
+  if (!rawText.trim()) return { data: null, rawText: '' };
+  try {
+    return { data: JSON.parse(rawText) as T, rawText };
+  } catch {
+    return { data: null, rawText };
+  }
+}
+
+async function uploadPendingAsset(
+  paperId: string,
+  file: PaperFile
+): Promise<{ storageKey: string; assetUrl: string; sizeBytes: number; mimeType: string }> {
+  const mimeType = file.mimeType || 'application/octet-stream';
+  const blob = dataUrlToBlob(file.content, mimeType);
+  if (blob.size === 0) {
+    throw new Error(`"${file.name}" is empty and could not be uploaded.`);
+  }
+  const params = new URLSearchParams({
+    paperId,
+    fileId: file.id,
+    name: file.name,
+  });
+  const res = await fetch(`/api/assets?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': blob.type || mimeType },
+    body: blob,
+  });
+  const { data, rawText } = await readJsonResponse<{
+    asset?: { storageKey: string; assetUrl: string; sizeBytes: number; mimeType: string };
+    error?: string;
+  }>(res);
+  if (!res.ok || !data?.asset) {
+    const detail =
+      data?.error ||
+      (res.status === 413
+        ? `"${file.name}" exceeds the 4 MB upload limit.`
+        : rawText.slice(0, 140) || `HTTP ${res.status}`);
+    throw new Error(`Failed to upload "${file.name}" (${res.status}): ${detail}`);
+  }
+  return data.asset;
 }
 
 export default function App() {
@@ -226,46 +271,108 @@ export default function App() {
     };
   }, []);
 
+  // Warn before refreshing or closing the tab with unsaved work
+  useEffect(() => {
+    if (!dirty && !saving) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [dirty, saving]);
+
   const handleSavePaper = useCallback(
     async (target?: PaperProject) => {
-      const payload = target ?? paper;
-      if (!payload.title.trim()) {
+      const sourcePaper = target ?? paperRef.current;
+      if (!sourcePaper.title.trim()) {
         showToast('Enter a paper title before saving.');
         return;
       }
       setSaving(true);
       setSaveMessage('Saving...');
       try {
+        // Upload any pending binary/image files individually so POST /api/papers stays tiny
+        const pendingIndexes: number[] = [];
+        sourcePaper.files.forEach((f, idx) => {
+          if (isBinaryFile(f) && f.content.startsWith('data:') && !isSafeAssetUrl(f.assetUrl)) {
+            pendingIndexes.push(idx);
+          }
+        });
+
+        let workingFiles = [...sourcePaper.files];
+        for (let i = 0; i < pendingIndexes.length; i++) {
+          const idx = pendingIndexes[i];
+          const pendingFile = workingFiles[idx];
+          const label = `Uploading ${i + 1}/${pendingIndexes.length}...`;
+          setSaveMessage(label);
+          const uploaded = await uploadPendingAsset(sourcePaper.id, pendingFile);
+          workingFiles[idx] = {
+            ...pendingFile,
+            content: '',
+            storageKey: uploaded.storageKey,
+            assetUrl: uploaded.assetUrl,
+            sizeBytes: uploaded.sizeBytes,
+            mimeType: uploaded.mimeType,
+          };
+          // Persist uploaded asset references immediately in ref/state so retries don't re-upload
+          const partialPaper: PaperProject = { ...sourcePaper, files: [...workingFiles] };
+          if (!target) {
+            paperRef.current = partialPaper;
+            setPaper(partialPaper);
+          }
+        }
+
+        // Strip base64 content from any binary files that already have a safe stored assetUrl
+        const compactFiles = workingFiles.map((f) =>
+          isBinaryFile(f) && isSafeAssetUrl(f.assetUrl) && f.content.startsWith('data:')
+            ? { ...f, content: '' }
+            : f
+        );
+        const payload: PaperProject = { ...sourcePaper, files: compactFiles };
+
+        setSaveMessage('Saving...');
         const res = await fetch('/api/papers', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         });
-        const data = (await res.json()) as {
+        const { data, rawText } = await readJsonResponse<{
           paper?: PaperProject;
           storage?: StorageStatus;
           error?: string;
-        };
-        if (!res.ok || !data.paper) {
-          setSaveMessage('Save failed');
-          showToast(data.error || 'Could not save paper.');
+        }>(res);
+        if (!res.ok || !data?.paper) {
+          const detail =
+            data?.error ||
+            (res.status === 413
+              ? 'Save payload exceeded the server limit.'
+              : rawText.slice(0, 140) || `HTTP ${res.status}`);
+          setSaveMessage(`Save failed (${res.status})`);
+          showToast(`Save failed (${res.status}): ${detail}`);
           return;
         }
+        paperRef.current = data.paper;
         setPaper(data.paper);
         if (data.storage) setStorageStatus(data.storage);
         localStorage.setItem(LAST_PAPER_KEY, data.paper.id);
         setDirty(false);
         setSaveMessage(data.storage?.mode === 'vercel-blob' ? 'Saved to Blob' : 'Saved');
         await refreshPapersList();
-        showToast(`Saved "${data.paper.title}"`);
-      } catch {
+        showToast(
+          pendingIndexes.length > 0
+            ? `Saved "${data.paper.title}" (${pendingIndexes.length} asset${pendingIndexes.length === 1 ? '' : 's'} uploaded)`
+            : `Saved "${data.paper.title}"`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to reach storage API.';
         setSaveMessage('Save failed');
-        showToast('Unable to reach storage API.');
+        showToast(msg);
       } finally {
         setSaving(false);
       }
     },
-    [paper, refreshPapersList, showToast]
+    [refreshPapersList, showToast]
   );
 
   const handleManualRecompile = useCallback(() => {
@@ -450,14 +557,29 @@ export default function App() {
     );
   };
 
-  const handleDownloadFile = (id: string) => {
-    const target = paper.files.find((f) => f.id === id);
+  const handleDownloadFile = async (id: string) => {
+    const target = paperRef.current.files.find((f) => f.id === id);
     if (!target) return;
     const baseName = getFileBaseName(target.name);
     if (isBinaryFile(target) && target.content.startsWith('data:')) {
       const blob = dataUrlToBlob(target.content, target.mimeType || 'application/octet-stream');
       triggerBlobDownload(blob, baseName);
       showToast(`Downloaded ${baseName}`);
+      return;
+    }
+    if (isBinaryFile(target) && isSafeAssetUrl(target.assetUrl)) {
+      try {
+        const res = await fetch(target.assetUrl);
+        if (!res.ok) {
+          showToast(`Unable to download ${baseName} (${res.status}).`);
+          return;
+        }
+        const blob = await res.blob();
+        triggerBlobDownload(blob, baseName);
+        showToast(`Downloaded ${baseName}`);
+      } catch {
+        showToast(`Unable to download ${baseName}.`);
+      }
       return;
     }
     const mime = target.language === 'bib' ? 'application/x-bibtex' : target.mimeType || 'text/plain';
@@ -575,6 +697,7 @@ export default function App() {
 
   const handleCreateFromTemplate = (template: PaperTemplate, title: string): string | null => {
     const next = createProjectFromTemplate(template, title);
+    paperRef.current = next;
     setPaper(next);
     const main = next.files[0];
     setActiveFileId(main.id);
@@ -805,7 +928,7 @@ export default function App() {
               onRenameFolder={handleRenameFolder}
               onDeleteFiles={handleDeleteFiles}
               onDeleteFolder={handleDeleteFolder}
-              onDownloadFile={handleDownloadFile}
+              onDownloadFile={(id) => void handleDownloadFile(id)}
               onMoveFilesToFolder={handleMoveFilesToFolder}
               onReorderAndMoveFiles={handleReorderAndMoveFiles}
               onUploadFile={handleUploadFile}
@@ -835,7 +958,7 @@ export default function App() {
               onRenameFolder={handleRenameFolder}
               onDeleteFiles={handleDeleteFiles}
               onDeleteFolder={handleDeleteFolder}
-              onDownloadFile={handleDownloadFile}
+              onDownloadFile={(id) => void handleDownloadFile(id)}
               onMoveFilesToFolder={handleMoveFilesToFolder}
               onReorderAndMoveFiles={handleReorderAndMoveFiles}
               onUploadFile={handleUploadFile}
@@ -851,7 +974,7 @@ export default function App() {
             {activeFile && isBinaryFile(activeFile) ? (
               <AssetViewer
                 file={activeFile}
-                onDownload={handleDownloadFile}
+                onDownload={(id) => void handleDownloadFile(id)}
                 onCopySnippet={showToast}
               />
             ) : (
@@ -900,7 +1023,7 @@ export default function App() {
             {activeFile && isBinaryFile(activeFile) ? (
               <AssetViewer
                 file={activeFile}
-                onDownload={handleDownloadFile}
+                onDownload={(id) => void handleDownloadFile(id)}
                 onCopySnippet={showToast}
               />
             ) : (

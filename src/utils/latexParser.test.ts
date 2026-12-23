@@ -767,3 +767,105 @@ test('resolveAssetFile handles numeric-prefix filename differences and parser pr
   assert.equal(fig.src, 'Figures/1-fig1_hybrid_substrate_and_holonomy.png');
   assert.equal(fig.widthFrac, 0.96);
 });
+
+test('individual asset keys, URLs, validation, and local buffer round-trip work safely', async () => {
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const {
+    isValidAssetKey,
+    isSafeAssetUrl: serverIsSafeAssetUrl,
+    buildAssetUrl,
+    validatePaperInput,
+    saveAssetBuffer,
+    getAssetBuffer,
+  } = await import('../../server/blobStorage');
+  const { isSafeAssetUrl: clientIsSafeAssetUrl, getFileRenderUrl } = await import('./fileTree');
+
+  const validKey = 'leafpress/papers/paper-test-123/assets/f1-plot.png';
+  assert.equal(isValidAssetKey(validKey), true);
+  assert.equal(isValidAssetKey('leafpress/papers/paper-test-123/assets/../secret.txt'), false);
+  assert.equal(isValidAssetKey('leafpress/papers/paper-test-123/other/f1.png'), false);
+  assert.equal(isValidAssetKey('other/papers/paper-test-123/assets/f1.png'), false);
+  assert.equal(isValidAssetKey('leafpress/papers/paper-test-123/assets/sub/f1.png'), false);
+
+  const assetUrl = buildAssetUrl(validKey);
+  assert.equal(serverIsSafeAssetUrl(assetUrl), true);
+  assert.equal(clientIsSafeAssetUrl(assetUrl), true);
+  assert.equal(clientIsSafeAssetUrl('/api/assets?key=leafpress%2Fpapers%2F..%2Fsecret'), false);
+  assert.equal(clientIsSafeAssetUrl('https://evil.example/x.png'), false);
+
+  // getFileRenderUrl prefers safe assetUrl even when content is empty
+  assert.equal(
+    getFileRenderUrl({
+      name: 'Figures/plot.png',
+      language: 'image',
+      content: '',
+      assetUrl,
+      mimeType: 'image/png',
+    }),
+    assetUrl
+  );
+
+  // validatePaperInput preserves storageKey + assetUrl with empty content
+  const validated = validatePaperInput({
+    id: 'paper-test-123',
+    title: 'External Assets Paper',
+    mainFile: 'main.tex',
+    files: [
+      { id: 'm1', name: 'main.tex', language: 'latex', content: '\\includegraphics{Figures/plot.png}' },
+      {
+        id: 'f1',
+        name: 'Figures/plot.png',
+        language: 'image',
+        encoding: 'base64',
+        mimeType: 'image/png',
+        sizeBytes: 68,
+        content: '',
+        storageKey: validKey,
+        assetUrl,
+      },
+    ],
+  });
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.equal(validated.data.files[1].storageKey, validKey);
+    assert.equal(validated.data.files[1].assetUrl, assetUrl);
+    assert.equal(validated.data.files[1].content, '');
+  }
+
+  // Round-trip saveAssetBuffer -> getAssetBuffer in local mode (clean up afterwards)
+  const testPaperId = `paper-ut-${Date.now().toString(36)}`;
+  const sampleBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+  const savedKeys = ['BLOB_STORE_ID', 'BLOB_READ_WRITE_TOKEN', 'VERCEL', 'VERCEL_ENV', 'VERCEL_OIDC_TOKEN'] as const;
+  const savedEnv: Partial<Record<(typeof savedKeys)[number], string>> = {};
+  for (const k of savedKeys) {
+    savedEnv[k] = process.env[k];
+    delete process.env[k];
+  }
+  try {
+    const stored = await saveAssetBuffer({
+      paperId: testPaperId,
+      fileId: 'fig1',
+      filename: 'Figures/plot.png',
+      mimeType: 'image/png',
+      data: sampleBytes,
+    });
+    assert.equal(isValidAssetKey(stored.storageKey), true);
+    assert.equal(stored.sizeBytes, sampleBytes.length);
+
+    const fetched = await getAssetBuffer(stored.storageKey);
+    assert.ok(fetched);
+    assert.equal(fetched.mimeType, 'image/png');
+    assert.deepEqual(fetched.data, sampleBytes);
+  } finally {
+    await fs.rm(path.resolve(process.cwd(), '.data', 'assets', testPaperId), {
+      recursive: true,
+      force: true,
+    });
+    for (const k of savedKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  }
+});
+

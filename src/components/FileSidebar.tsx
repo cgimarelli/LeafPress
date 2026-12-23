@@ -225,7 +225,7 @@ export function FileSidebar({
     const fileList = Array.from(e.target.files ?? []);
     if (fileList.length === 0) return;
 
-    const MAX_RAW_BINARY_BYTES = Math.floor(1.9 * 1024 * 1024);
+    const MAX_RAW_BINARY_BYTES = Math.floor(3.8 * 1024 * 1024);
     const MAX_RAW_TEXT_BYTES = 2 * 1024 * 1024;
 
     for (const file of fileList) {
@@ -234,7 +234,7 @@ export function FileSidebar({
       const maxBytes = isBinary ? MAX_RAW_BINARY_BYTES : MAX_RAW_TEXT_BYTES;
       if (file.size > maxBytes) {
         onUploadError?.(
-          `"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max ~1.9 MB per uploaded file.`
+          `"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max ${isBinary ? '3.8' : '2.0'} MB per uploaded file.`
         );
         continue;
       }

@@ -6,6 +6,8 @@ export interface PaperFile {
   encoding?: 'utf8' | 'base64';
   mimeType?: string;
   sizeBytes?: number;
+  storageKey?: string;
+  assetUrl?: string;
   updatedAt: string;
 }
 

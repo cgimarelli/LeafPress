@@ -4,8 +4,7 @@ import type { PaperFile } from '../types';
 import {
   formatBytes,
   getFileBaseName,
-  isSafeImageDataUrl,
-  isSafePdfDataUrl,
+  getFileRenderUrl,
 } from '../utils/fileTree';
 
 interface AssetViewerProps {
@@ -18,15 +17,19 @@ export function AssetViewer({ file, onDownload, onCopySnippet }: AssetViewerProp
   const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const isImg = file.language === 'image' && isSafeImageDataUrl(file.content);
+  const renderUrl = getFileRenderUrl(file);
+  const isImg = file.language === 'image' && Boolean(renderUrl);
   const isPdf =
     file.language === 'binary' &&
     (file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) &&
-    isSafePdfDataUrl(file.content);
+    Boolean(renderUrl);
 
   const baseName = getFileBaseName(file.name);
   const approxBytes =
-    file.sizeBytes ?? Math.floor(((file.content.split(',')[1] || '').length * 3) / 4);
+    file.sizeBytes ??
+    (file.content.startsWith('data:')
+      ? Math.floor(((file.content.split(',')[1] || '').length * 3) / 4)
+      : 0);
   const snippet = `\\begin{figure}[h]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{${file.name}}\n  \\caption{Caption for ${baseName}.}\n\\end{figure}`;
 
   const handleCopy = async () => {
@@ -87,7 +90,7 @@ export function AssetViewer({ file, onDownload, onCopySnippet }: AssetViewerProp
           <div className="max-w-full flex flex-col items-center gap-4">
             <div className="p-3 bg-white border border-[#D4D8EA] rounded-md shadow-sm max-w-full">
               <img
-                src={file.content}
+                src={renderUrl!}
                 alt={baseName}
                 onLoad={(e) => {
                   const img = e.currentTarget;
@@ -111,7 +114,7 @@ export function AssetViewer({ file, onDownload, onCopySnippet }: AssetViewerProp
         ) : isPdf ? (
           <div className="w-full h-full flex flex-col gap-2">
             <object
-              data={file.content}
+              data={renderUrl!}
               type="application/pdf"
               aria-label={`PDF preview for ${baseName}`}
               className="w-full flex-1 min-h-[420px] rounded border border-[#D4D8EA] bg-white"
