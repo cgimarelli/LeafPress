@@ -116,6 +116,11 @@ export function isBinaryFile(file: Pick<PaperFile, 'language' | 'encoding'>): bo
   return file.language === 'image' || file.language === 'binary' || file.encoding === 'base64';
 }
 
+export function isLatexDocFileName(name: string): boolean {
+  const ext = getFileExtension(name);
+  return ext === 'tex' || ext === 'ltx';
+}
+
 export function isSafeImageDataUrl(value: string): boolean {
   return /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon|tiff);base64,[A-Za-z0-9+/=\s]+$/i.test(
     value

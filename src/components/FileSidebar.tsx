@@ -21,6 +21,7 @@ import {
   getFileBaseName,
   getFileDir,
   inferLanguageFromName,
+  isLatexDocFileName,
 } from '../utils/fileTree';
 
 interface FileSidebarProps {
@@ -51,6 +52,7 @@ interface FileSidebarProps {
     }
   ) => void;
   onUploadError?: (msg: string) => void;
+  onSetMainFile?: (id: string) => void;
   onJumpToSection: (item: OutlineItem) => void;
 }
 
@@ -84,6 +86,7 @@ export function FileSidebar({
   onReorderAndMoveFiles,
   onUploadFile,
   onUploadError,
+  onSetMainFile,
   onJumpToSection,
 }: FileSidebarProps) {
   const [creatingMode, setCreatingMode] = useState<'file' | 'folder' | null>(null);
@@ -305,7 +308,7 @@ export function FileSidebar({
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
     const menuWidth = 176;
-    const menuHeight = menu.kind === 'file' ? 124 : 88;
+    const menuHeight = menu.kind === 'file' ? 164 : 88;
     const left = Math.min(window.innerWidth - menuWidth - 8, Math.max(8, rect.left));
     const top =
       rect.bottom + 4 + menuHeight > window.innerHeight
@@ -941,6 +944,21 @@ export function FileSidebar({
         >
           {openMenu.kind === 'file' && activeMenuFile && (
             <>
+              {onSetMainFile &&
+                isLatexDocFileName(activeMenuFile.name) &&
+                activeMenuFile.name !== mainFile && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      onSetMainFile(activeMenuFile.id);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full px-4 py-2 text-left text-[#DDD3FF] hover:bg-[#5B3BA8]/35 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Set as main
+                  </button>
+                )}
               <button
                 type="button"
                 role="menuitem"

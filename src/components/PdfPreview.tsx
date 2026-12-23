@@ -36,6 +36,10 @@ interface PdfPreviewProps {
   onRecompile: () => void;
   onToggleAutoCompile: () => void;
   onJumpToLine: (line: number) => void;
+  previewingFileName?: string;
+  mainFileName?: string;
+  onSetMainFile?: () => void;
+  onBackToMain?: () => void;
 }
 
 const FONT_SIZE_EM: Record<FontSizeToken, string> = {
@@ -446,6 +450,10 @@ export function PdfPreview({
   onRecompile,
   onToggleAutoCompile,
   onJumpToLine,
+  previewingFileName,
+  mainFileName,
+  onSetMainFile,
+  onBackToMain,
 }: PdfPreviewProps) {
   const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');
   const [manualZoom, setManualZoom] = useState(100);
@@ -1104,6 +1112,41 @@ export function PdfPreview({
           </button>
         </div>
       </div>
+
+      {previewingFileName && mainFileName && previewingFileName !== mainFileName && (
+        <div
+          role="status"
+          className="h-7 shrink-0 px-3 bg-[#141930] border-b border-[#2C345A] flex items-center justify-between gap-2 text-[11px] text-[#CBD0EB]"
+        >
+          <span className="truncate min-w-0">
+            Previewing{' '}
+            <strong className="font-medium text-white">{previewingFileName}</strong>
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {onSetMainFile && (
+              <button
+                type="button"
+                onClick={onSetMainFile}
+                className="text-[#CFC0FF] hover:text-white hover:underline underline-offset-2 cursor-pointer whitespace-nowrap"
+              >
+                Set as main
+              </button>
+            )}
+            {onSetMainFile && onBackToMain && (
+              <span className="text-[#59628C]" aria-hidden="true">·</span>
+            )}
+            {onBackToMain && (
+              <button
+                type="button"
+                onClick={onBackToMain}
+                className="text-[#A7AED0] hover:text-white hover:underline underline-offset-2 cursor-pointer whitespace-nowrap"
+              >
+                Back to main
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Paper Viewport — True physical A4/Letter sheet scaled cleanly */}
       <div

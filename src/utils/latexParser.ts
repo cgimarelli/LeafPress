@@ -1,4 +1,5 @@
-import type { DiagnosticItem, OutlineItem } from '../types';
+import type { DiagnosticItem, OutlineItem, PaperFile } from '../types';
+import { isLatexDocFileName } from './fileTree';
 import {
   buildKatexMacros,
   expandUserMacros,
@@ -2204,4 +2205,75 @@ export function parseLatexDocument(
     refMap,
     settings,
   };
+}
+
+export function isStandaloneLatexContent(source: string): boolean {
+  if (!source) return false;
+  const stripped = stripComments(source);
+  return (
+    /\\documentclass\s*(?:\[[^\]]*\])?\s*\{/.test(stripped) ||
+    /\\begin\s*\{\s*document\s*\}/.test(stripped)
+  );
+}
+
+function fileIncludesTarget(source: string, targetName: string): boolean {
+  const stripped = stripComments(source);
+  const targetNorm = targetName.trim().replace(/^\.\//, '').replace(/\\/g, '/').toLowerCase();
+  const targetNoExt = targetNorm.replace(/\.(?:tex|ltx)$/i, '');
+  const base = targetNorm.split('/').pop() ?? targetNorm;
+  const baseNoExt = base.replace(/\.(?:tex|ltx)$/i, '');
+  const re = /\\(?:input|include)\s*\{([^}]+)\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(stripped)) !== null) {
+    const ref = m[1].trim().replace(/^\.\//, '').replace(/\\/g, '/').toLowerCase();
+    const refNoExt = ref.replace(/\.(?:tex|ltx)$/i, '');
+    if (
+      ref === targetNorm ||
+      refNoExt === targetNoExt ||
+      ref === base ||
+      refNoExt === baseNoExt
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Picks which .tex file the live preview should compile:
+ * - Always compiles the starred main file when active.
+ * - Compiles any other standalone .tex/.ltx file (containing \documentclass or \begin{document})
+ *   directly when opened in the editor.
+ * - Keeps compiling the previous standalone file when viewing non-LaTeX assets (.bib, images)
+ *   or fragments that it \input{}/\include{}s; otherwise falls back to mainFile.
+ */
+export function resolveCompileTarget(
+  files: PaperFile[],
+  mainFileName: string,
+  activeFile: PaperFile | undefined,
+  lastTargetId?: string
+): PaperFile | undefined {
+  if (files.length === 0) return undefined;
+  const mainFile = files.find((f) => f.name === mainFileName) ?? files[0];
+  if (!activeFile) return mainFile;
+
+  if (activeFile.name === mainFile.name) return mainFile;
+
+  if (isLatexDocFileName(activeFile.name) && isStandaloneLatexContent(activeFile.content)) {
+    return activeFile;
+  }
+
+  if (lastTargetId) {
+    const lastTarget = files.find((f) => f.id === lastTargetId);
+    if (
+      lastTarget &&
+      isLatexDocFileName(lastTarget.name) &&
+      isStandaloneLatexContent(lastTarget.content) &&
+      (!isLatexDocFileName(activeFile.name) || fileIncludesTarget(lastTarget.content, activeFile.name))
+    ) {
+      return lastTarget;
+    }
+  }
+
+  return mainFile;
 }

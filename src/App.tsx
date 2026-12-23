@@ -38,7 +38,7 @@ import {
   validateBaseFileName,
   validateFolderName,
 } from './utils/fileTree';
-import { parseLatexDocument } from './utils/latexParser';
+import { parseLatexDocument, resolveCompileTarget } from './utils/latexParser';
 
 const LAST_PAPER_KEY = 'leafpress:last-paper-id';
 
@@ -139,6 +139,8 @@ export default function App() {
   const [lastCompiledAt, setLastCompiledAt] = useState<string>(() => nowTimeLabel());
   const [compiledSource, setCompiledSource] = useState<string>('');
   const [compiledFileMap, setCompiledFileMap] = useState<Record<string, string>>({});
+  const [compiledTargetName, setCompiledTargetName] = useState<string>('');
+  const lastCompiledTargetIdRef = useRef<string>('');
 
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -185,41 +187,65 @@ export default function App() {
     [paper.files, activeFileId]
   );
 
-  const mainSource = useMemo(() => {
-    const main = paper.files.find((f) => f.name === paper.mainFile) ?? paper.files[0];
-    return main?.content ?? '';
-  }, [paper.files, paper.mainFile]);
+  const compileTarget = useMemo(
+    () =>
+      resolveCompileTarget(
+        paper.files,
+        paper.mainFile,
+        activeFile,
+        lastCompiledTargetIdRef.current || undefined
+      ),
+    [paper.files, paper.mainFile, activeFile]
+  );
+
+  const compileSource = compileTarget?.content ?? '';
+  const compileTargetId = compileTarget?.id ?? '';
+  const compileTargetName = compileTarget?.name ?? paper.mainFile;
+  const isSecondaryPreview = Boolean(
+    compiledTargetName && compiledTargetName !== paper.mainFile
+  );
 
   const fileMap = useMemo(() => buildFileMap(paper.files), [paper.files]);
   const assetMap = useMemo(() => buildAssetMap(paper.files), [paper.files]);
 
   // Initialize compiled snapshot on first mount
   useEffect(() => {
-    if (!compiledSource) {
-      setCompiledSource(mainSource);
+    if (!compiledSource && compileSource) {
+      setCompiledSource(compileSource);
       setCompiledFileMap(fileMap);
+      setCompiledTargetName(compileTargetName);
+      lastCompiledTargetIdRef.current = compileTargetId;
     }
   }, []);
 
-  // Auto-compile debounce
+  // Auto-compile: immediate when switching target .tex file, debounced while typing
   useEffect(() => {
     if (!autoCompile) return;
-    const timer = setTimeout(() => {
-      setCompiledSource(mainSource);
+    if (compileTargetId && compileTargetId !== lastCompiledTargetIdRef.current) {
+      lastCompiledTargetIdRef.current = compileTargetId;
+      setCompiledSource(compileSource);
       setCompiledFileMap(fileMap);
+      setCompiledTargetName(compileTargetName);
+      setLastCompiledAt(nowTimeLabel());
+      return;
+    }
+    const timer = setTimeout(() => {
+      setCompiledSource(compileSource);
+      setCompiledFileMap(fileMap);
+      setCompiledTargetName(compileTargetName);
       setLastCompiledAt(nowTimeLabel());
     }, 220);
     return () => clearTimeout(timer);
-  }, [autoCompile, mainSource, fileMap]);
+  }, [autoCompile, compileTargetId, compileTargetName, compileSource, fileMap]);
 
   const parsed = useMemo(
-    () => parseLatexDocument(compiledSource || mainSource, compiledFileMap),
-    [compiledSource, compiledFileMap, mainSource]
+    () => parseLatexDocument(compiledSource || compileSource, compiledFileMap),
+    [compiledSource, compiledFileMap, compileSource]
   );
 
   const stats = useMemo(
-    () => computeDocumentStats(mainSource, fileMap),
-    [mainSource, fileMap]
+    () => computeDocumentStats(compileSource, fileMap),
+    [compileSource, fileMap]
   );
 
   const refreshPapersList = useCallback(async () => {
@@ -274,6 +300,8 @@ export default function App() {
             const main = loaded.files.find((f) => f.name === loaded.mainFile) ?? loaded.files[0];
             if (main) {
               setActiveFileId(main.id);
+              lastCompiledTargetIdRef.current = main.id;
+              setCompiledTargetName(main.name);
               setCompiledSource(main.content);
               setCompiledFileMap(buildFileMap(loaded.files));
             }
@@ -403,11 +431,48 @@ export default function App() {
 
   const handleManualRecompile = useCallback(() => {
     setCompiling(true);
-    setCompiledSource(mainSource);
+    lastCompiledTargetIdRef.current = compileTargetId;
+    setCompiledTargetName(compileTargetName);
+    setCompiledSource(compileSource);
     setCompiledFileMap(fileMap);
     setLastCompiledAt(nowTimeLabel());
     setTimeout(() => setCompiling(false), 260);
-  }, [mainSource, fileMap]);
+  }, [compileTargetId, compileTargetName, compileSource, fileMap]);
+
+  const handleSetMainFile = useCallback(
+    (id: string) => {
+      const current = paperRef.current;
+      const target = current.files.find((f) => f.id === id);
+      if (!target || target.name === current.mainFile) return;
+      const nextPaper: PaperProject = {
+        ...current,
+        mainFile: target.name,
+        updatedAt: new Date().toISOString(),
+      };
+      paperRef.current = nextPaper;
+      setPaper(nextPaper);
+      lastCompiledTargetIdRef.current = target.id;
+      setCompiledTargetName(target.name);
+      setCompiledSource(target.content);
+      setCompiledFileMap(buildFileMap(nextPaper.files));
+      setLastCompiledAt(nowTimeLabel());
+      setDirty(true);
+      setSaveMessage('Unsaved changes');
+      showToast(`Set ${getFileBaseName(target.name)} as main document`);
+    },
+    [showToast]
+  );
+
+  const handleBackToMain = useCallback(() => {
+    const main = paperRef.current.files.find((f) => f.name === paperRef.current.mainFile) ?? paperRef.current.files[0];
+    if (!main) return;
+    setActiveFileId(main.id);
+    lastCompiledTargetIdRef.current = main.id;
+    setCompiledTargetName(main.name);
+    setCompiledSource(main.content);
+    setCompiledFileMap(buildFileMap(paperRef.current.files));
+    setLastCompiledAt(nowTimeLabel());
+  }, []);
 
   const handleUpdateFileContent = (nextValue: string) => {
     if (!activeFile) return;
@@ -720,6 +785,8 @@ export default function App() {
       const main = loaded.files.find((f) => f.name === loaded.mainFile) ?? loaded.files[0];
       if (main) {
         setActiveFileId(main.id);
+        lastCompiledTargetIdRef.current = main.id;
+        setCompiledTargetName(main.name);
         setCompiledSource(main.content);
         setCompiledFileMap(buildFileMap(loaded.files));
       }
@@ -739,6 +806,8 @@ export default function App() {
     setPaper(next);
     const main = next.files[0];
     setActiveFileId(main.id);
+    lastCompiledTargetIdRef.current = main.id;
+    setCompiledTargetName(main.name);
     setCompiledSource(main.content);
     setCompiledFileMap(buildFileMap(next.files));
     setDirty(true);
@@ -792,8 +861,12 @@ export default function App() {
   };
 
   const handleJumpToSection = (item: OutlineItem) => {
-    const main = paper.files.find((f) => f.name === paper.mainFile) ?? paper.files[0];
-    if (main) setActiveFileId(main.id);
+    const target =
+      paper.files.find((f) => f.name === compiledTargetName) ??
+      compileTarget ??
+      paper.files.find((f) => f.name === paper.mainFile) ??
+      paper.files[0];
+    if (target) setActiveFileId(target.id);
     setJumpToLine({ line: item.line, nonce: Date.now() });
     setMobilePane('editor');
     const el = document.getElementById(item.id);
@@ -801,8 +874,12 @@ export default function App() {
   };
 
   const handleJumpToLine = (line: number) => {
-    const main = paper.files.find((f) => f.name === paper.mainFile) ?? paper.files[0];
-    if (main) setActiveFileId(main.id);
+    const target =
+      paper.files.find((f) => f.name === compiledTargetName) ??
+      compileTarget ??
+      paper.files.find((f) => f.name === paper.mainFile) ??
+      paper.files[0];
+    if (target) setActiveFileId(target.id);
     setJumpToLine({ line, nonce: Date.now() });
     setMobilePane('editor');
   };
@@ -982,6 +1059,7 @@ export default function App() {
               onReorderAndMoveFiles={handleReorderAndMoveFiles}
               onUploadFile={handleUploadFile}
               onUploadError={showToast}
+              onSetMainFile={handleSetMainFile}
               onJumpToSection={handleJumpToSection}
             />
           </div>
@@ -1012,6 +1090,7 @@ export default function App() {
               onReorderAndMoveFiles={handleReorderAndMoveFiles}
               onUploadFile={handleUploadFile}
               onUploadError={showToast}
+              onSetMainFile={handleSetMainFile}
               onJumpToSection={handleJumpToSection}
             />
           </div>
@@ -1062,6 +1141,17 @@ export default function App() {
               onRecompile={handleManualRecompile}
               onToggleAutoCompile={() => setAutoCompile((v) => !v)}
               onJumpToLine={handleJumpToLine}
+              previewingFileName={compiledTargetName ? getFileBaseName(compiledTargetName) : undefined}
+              mainFileName={getFileBaseName(paper.mainFile)}
+              onSetMainFile={
+                isSecondaryPreview
+                  ? () => {
+                      const target = paper.files.find((f) => f.name === compiledTargetName);
+                      if (target) handleSetMainFile(target.id);
+                    }
+                  : undefined
+              }
+              onBackToMain={isSecondaryPreview ? handleBackToMain : undefined}
             />
           </div>
         </div>
@@ -1103,6 +1193,17 @@ export default function App() {
               onRecompile={handleManualRecompile}
               onToggleAutoCompile={() => setAutoCompile((v) => !v)}
               onJumpToLine={handleJumpToLine}
+              previewingFileName={compiledTargetName ? getFileBaseName(compiledTargetName) : undefined}
+              mainFileName={getFileBaseName(paper.mainFile)}
+              onSetMainFile={
+                isSecondaryPreview
+                  ? () => {
+                      const target = paper.files.find((f) => f.name === compiledTargetName);
+                      if (target) handleSetMainFile(target.id);
+                    }
+                  : undefined
+              }
+              onBackToMain={isSecondaryPreview ? handleBackToMain : undefined}
             />
           </div>
         )}
@@ -1126,8 +1227,12 @@ export default function App() {
 
       {exportOpen && (
         <ExportModal
-          paperTitle={paper.title}
-          mainFile={paper.mainFile}
+          paperTitle={
+            isSecondaryPreview && parsed.title !== 'Untitled Document'
+              ? parsed.title
+              : paper.title
+          }
+          mainFile={compiledTargetName || paper.mainFile}
           files={paper.files}
           parsed={parsed}
           stats={stats}

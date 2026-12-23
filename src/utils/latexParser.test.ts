@@ -933,5 +933,77 @@ test('parseAssetBlobKey and reconcilePaperAssets recover uploaded Blob images in
   assert.equal(twice.files.length, 2);
 });
 
+test('isStandaloneLatexContent and resolveCompileTarget compile active standalone .tex files while keeping fragments attached to main', async () => {
+  const { isStandaloneLatexContent, resolveCompileTarget } = await import('./latexParser');
+  const { isLatexDocFileName } = await import('./fileTree');
+
+  assert.equal(isLatexDocFileName('Electromagnetism.tex'), true);
+  assert.equal(isLatexDocFileName('notes.ltx'), true);
+  assert.equal(isLatexDocFileName('custom.sty'), false);
+  assert.equal(isLatexDocFileName('Bibliography.bib'), false);
+  assert.equal(isLatexDocFileName('Figures/fig1.png'), false);
+
+  assert.equal(
+    isStandaloneLatexContent('\\documentclass[aps,prd]{revtex4-2}\n\\begin{document}\nHi\n\\end{document}'),
+    true
+  );
+  assert.equal(isStandaloneLatexContent('\\begin{document}\nHello\n\\end{document}'), true);
+  assert.equal(isStandaloneLatexContent('% \\documentclass{article}\n\\section{Intro}\nText.'), false);
+  assert.equal(isStandaloneLatexContent('\\section{Appendix A}\nJust a fragment.'), false);
+
+  const files = [
+    {
+      id: 'main',
+      name: 'TLM Main Paper v2.tex',
+      language: 'latex' as const,
+      content: '\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}',
+      updatedAt: '',
+    },
+    {
+      id: 'frag-main',
+      name: 'sections/intro.tex',
+      language: 'latex' as const,
+      content: '\\section{Intro}\nIncluded in main.',
+      updatedAt: '',
+    },
+    {
+      id: 'em',
+      name: 'Electromagnetism and Fundamental Constants.tex',
+      language: 'latex' as const,
+      content: '\\documentclass[11pt]{revtex4-2}\n\\begin{document}\n\\input{em_appendix}\n\\end{document}',
+      updatedAt: '',
+    },
+    {
+      id: 'frag-em',
+      name: 'em_appendix.tex',
+      language: 'latex' as const,
+      content: '\\section{EM Appendix}',
+      updatedAt: '',
+    },
+    {
+      id: 'bib',
+      name: 'Bibliography.bib',
+      language: 'bib' as const,
+      content: '@article{a, title={Test}}',
+      updatedAt: '',
+    },
+  ];
+
+  // Active standalone secondary .tex compiles itself
+  assert.equal(resolveCompileTarget(files, 'TLM Main Paper v2.tex', files[2])?.id, 'em');
+
+  // Viewing Bibliography.bib while last target was standalone EM keeps EM compiled
+  assert.equal(resolveCompileTarget(files, 'TLM Main Paper v2.tex', files[4], 'em')?.id, 'em');
+
+  // Editing a fragment \input{} by EM keeps EM compiled
+  assert.equal(resolveCompileTarget(files, 'TLM Main Paper v2.tex', files[3], 'em')?.id, 'em');
+
+  // Editing a fragment belonging to main falls back to main
+  assert.equal(resolveCompileTarget(files, 'TLM Main Paper v2.tex', files[1], 'em')?.id, 'main');
+
+  // Clicking main explicitly switches back to main
+  assert.equal(resolveCompileTarget(files, 'TLM Main Paper v2.tex', files[0], 'em')?.id, 'main');
+});
+
 
 
