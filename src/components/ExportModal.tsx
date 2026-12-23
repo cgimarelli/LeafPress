@@ -12,6 +12,7 @@ import {
 import type { DocumentStats, PaperFile } from '../types';
 import type { ParsedLatexDocument } from '../utils/latexParser';
 import {
+  buildAssetMap,
   buildBundledLatex,
   buildFileMap,
   generateAndDownloadPdf,
@@ -48,12 +49,13 @@ export function ExportModal({
   const mainSource =
     files.find((f) => f.name === mainFile)?.content ?? files[0]?.content ?? '';
   const fileMap = buildFileMap(files);
+  const assetMap = buildAssetMap(files);
 
   const resolvedBase = exportName.trim() || 'paper';
 
   const handleDownloadPdf = () => {
     const filename = sanitizeFilename(resolvedBase, 'pdf');
-    generateAndDownloadPdf(parsed, filename);
+    generateAndDownloadPdf(parsed, filename, assetMap);
     onNotify(`Downloaded ${filename}`);
   };
 

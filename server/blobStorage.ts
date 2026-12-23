@@ -6,7 +6,7 @@ import type { PaperFile, PaperProject, PaperSummary, StorageStatus } from '../sr
 const PAPER_PREFIX = 'leafpress/papers/';
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_FILES = 50;
-const MAX_FILE_BYTES = 512 * 1024;
+const MAX_FILE_BYTES = Math.floor(2.6 * 1024 * 1024);
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const LOCAL_STORE_PATH = path.resolve(DATA_DIR, 'papers.json');
 
@@ -123,7 +123,9 @@ export function isSafeFileName(name: string): boolean {
 }
 
 function estimateWordCount(paper: PaperProject): number {
-  const main = paper.files.find((f) => f.name === paper.mainFile) ?? paper.files[0];
+  const main =
+    paper.files.find((f) => f.name === paper.mainFile && f.language !== 'image' && f.language !== 'binary') ??
+    paper.files.find((f) => f.language !== 'image' && f.language !== 'binary');
   if (!main) return 0;
   return main.content
     .replace(/%.*$/gm, '')
@@ -195,15 +197,32 @@ export function validatePaperInput(input: unknown): { ok: true; data: PaperProje
 
     const content = typeof f.content === 'string' ? f.content : '';
     if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) {
-      return { ok: false, error: `File "${name}" exceeds the 512 KB size limit.` };
+      return { ok: false, error: `File "${name}" exceeds the 2 MB upload size limit for a single snapshot.` };
     }
 
+    const lowerName = name.toLowerCase();
+    const isImgExt = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico|tiff?)$/.test(lowerName);
     const language: PaperFile['language'] =
-      f.language === 'bib' || name.endsWith('.bib')
+      f.language === 'image' || isImgExt
+        ? 'image'
+        : f.language === 'binary'
+        ? 'binary'
+        : f.language === 'bib' || lowerName.endsWith('.bib')
         ? 'bib'
-        : f.language === 'text' || name.endsWith('.txt')
+        : f.language === 'text' || lowerName.endsWith('.txt')
         ? 'text'
         : 'latex';
+
+    const encoding: PaperFile['encoding'] | undefined =
+      f.encoding === 'base64' ? 'base64' : f.encoding === 'utf8' ? 'utf8' : undefined;
+    const mimeType =
+      typeof f.mimeType === 'string' && f.mimeType.trim()
+        ? f.mimeType.trim().slice(0, 120)
+        : undefined;
+    const sizeBytes =
+      typeof f.sizeBytes === 'number' && Number.isFinite(f.sizeBytes) && f.sizeBytes >= 0
+        ? Math.round(f.sizeBytes)
+        : undefined;
 
     const fileId = typeof f.id === 'string' && isValidPaperId(f.id) ? f.id : `${rawId}-f${i + 1}`;
     files.push({
@@ -211,6 +230,9 @@ export function validatePaperInput(input: unknown): { ok: true; data: PaperProje
       name,
       content,
       language,
+      ...(encoding ? { encoding } : {}),
+      ...(mimeType ? { mimeType } : {}),
+      ...(sizeBytes !== undefined ? { sizeBytes } : {}),
       updatedAt: typeof f.updatedAt === 'string' ? f.updatedAt : now,
     });
   }

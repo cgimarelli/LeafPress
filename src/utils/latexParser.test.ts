@@ -620,3 +620,82 @@ test('blobStorage detects Vercel Blob v3 OIDC auth via BLOB_STORE_ID and custom 
     }
   }
 });
+
+test('all file types classify cleanly, buildAssetMap resolves \\includegraphics paths, and server preserves image metadata', async () => {
+  const { inferLanguageFromName, isSafeImageDataUrl, isBinaryFile } = await import('./fileTree');
+  const { buildAssetMap, buildFileMap, lookupAssetFile } = await import('./exporters');
+  const { validatePaperInput } = await import('../../server/blobStorage');
+
+  assert.equal(inferLanguageFromName('plot.png'), 'image');
+  assert.equal(inferLanguageFromName('photo.JPEG'), 'image');
+  assert.equal(inferLanguageFromName('diagram.svg', 'image/svg+xml'), 'image');
+  assert.equal(inferLanguageFromName('refs.bib'), 'bib');
+  assert.equal(inferLanguageFromName('notes.csv'), 'text');
+  assert.equal(inferLanguageFromName('main.tex'), 'latex');
+  assert.equal(inferLanguageFromName('appendix.pdf', 'application/pdf'), 'binary');
+  assert.equal(inferLanguageFromName('archive.zip'), 'binary');
+
+  const pngDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  assert.equal(isSafeImageDataUrl(pngDataUrl), true);
+  assert.equal(isSafeImageDataUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeImageDataUrl('data:text/html;base64,PHNjcmlwdD4='), false);
+
+  const files = [
+    { id: '1', name: 'main.tex', language: 'latex' as const, updatedAt: '', content: '\\includegraphics{figures/plot}' },
+    {
+      id: '2',
+      name: 'figures/plot.png',
+      language: 'image' as const,
+      encoding: 'base64' as const,
+      mimeType: 'image/png',
+      sizeBytes: 68,
+      updatedAt: '',
+      content: pngDataUrl,
+    },
+    {
+      id: '3',
+      name: 'supplement.pdf',
+      language: 'binary' as const,
+      encoding: 'base64' as const,
+      mimeType: 'application/pdf',
+      sizeBytes: 120,
+      updatedAt: '',
+      content: 'data:application/pdf;base64,JVBERi0xLjQK',
+    },
+  ];
+  assert.equal(isBinaryFile(files[1]), true);
+  assert.equal(isBinaryFile(files[2]), true);
+  assert.equal(isBinaryFile(files[0]), false);
+
+  // buildFileMap skips binary/image entries so LaTeX \input never reads base64
+  const textMap = buildFileMap(files);
+  assert.ok(textMap['main.tex']);
+  assert.equal(textMap['figures/plot.png'], undefined);
+  assert.equal(textMap['supplement.pdf'], undefined);
+
+  // buildAssetMap & lookupAssetFile resolve full path, basename, and extensionless stem
+  const assets = buildAssetMap(files);
+  assert.equal(lookupAssetFile(assets, 'figures/plot.png')?.id, '2');
+  assert.equal(lookupAssetFile(assets, 'figures/plot')?.id, '2');
+  assert.equal(lookupAssetFile(assets, 'plot.png')?.id, '2');
+  assert.equal(lookupAssetFile(assets, 'plot')?.id, '2');
+  assert.equal(lookupAssetFile(assets, './supplement.pdf')?.id, '3');
+
+  // Server validatePaperInput preserves image & binary fields
+  const validated = validatePaperInput({
+    id: 'paper-asset-test',
+    title: 'Asset Paper',
+    mainFile: 'main.tex',
+    files,
+  });
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.equal(validated.data.files[1].language, 'image');
+    assert.equal(validated.data.files[1].encoding, 'base64');
+    assert.equal(validated.data.files[1].mimeType, 'image/png');
+    assert.equal(validated.data.files[1].sizeBytes, 68);
+    assert.equal(validated.data.files[2].language, 'binary');
+    assert.equal(validated.data.files[2].encoding, 'base64');
+  }
+});

@@ -204,6 +204,9 @@ export function latexToPlainText(source: string, fileMap: Record<string, string>
 export function buildFileMap(files: PaperFile[]): Record<string, string> {
   const map: Record<string, string> = {};
   for (const f of files) {
+    if (f.language === 'image' || f.language === 'binary' || f.encoding === 'base64') {
+      continue;
+    }
     map[f.name] = f.content;
     if (f.name.endsWith('.tex') || f.name.toLowerCase().endsWith('.bib')) {
       map[f.name.slice(0, -4)] = f.content;
@@ -223,6 +226,58 @@ export function buildFileMap(files: PaperFile[]): Record<string, string> {
     }
   }
   return map;
+}
+
+export function buildAssetMap(files: PaperFile[]): Record<string, PaperFile> {
+  const map: Record<string, PaperFile> = {};
+  for (const f of files) {
+    if (f.language !== 'image' && f.language !== 'binary') continue;
+    const lower = f.name.toLowerCase();
+    map[f.name] = f;
+    if (!Object.prototype.hasOwnProperty.call(map, lower)) map[lower] = f;
+
+    const dotIdx = lower.lastIndexOf('.');
+    if (dotIdx > lower.lastIndexOf('/')) {
+      const noExt = lower.slice(0, dotIdx);
+      if (!Object.prototype.hasOwnProperty.call(map, noExt)) map[noExt] = f;
+    }
+
+    const slash = f.name.lastIndexOf('/');
+    if (slash !== -1) {
+      const base = f.name.slice(slash + 1);
+      const baseLower = base.toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(map, base)) map[base] = f;
+      if (!Object.prototype.hasOwnProperty.call(map, baseLower)) map[baseLower] = f;
+      const baseDot = baseLower.lastIndexOf('.');
+      if (baseDot !== -1) {
+        const stem = baseLower.slice(0, baseDot);
+        if (!Object.prototype.hasOwnProperty.call(map, stem)) map[stem] = f;
+      }
+    }
+  }
+  return map;
+}
+
+export function lookupAssetFile(
+  assets: Record<string, PaperFile> | undefined,
+  src: string | undefined
+): PaperFile | undefined {
+  if (!assets || !src) return undefined;
+  const cleaned = src.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  if (!cleaned) return undefined;
+  const lower = cleaned.toLowerCase();
+  if (assets[cleaned]) return assets[cleaned];
+  if (assets[lower]) return assets[lower];
+  const slash = lower.lastIndexOf('/');
+  if (slash !== -1) {
+    const base = lower.slice(slash + 1);
+    if (assets[base]) return assets[base];
+    const dot = base.lastIndexOf('.');
+    if (dot !== -1 && assets[base.slice(0, dot)]) return assets[base.slice(0, dot)];
+  }
+  const dot = lower.lastIndexOf('.');
+  if (dot !== -1 && assets[lower.slice(0, dot)]) return assets[lower.slice(0, dot)];
+  return undefined;
 }
 
 function countBlocks(blocks: LatexBlock[], predicate: (b: LatexBlock) => boolean): number {
@@ -257,7 +312,9 @@ export function computeDocumentStats(source: string, fileMap: Record<string, str
 export function buildBundledLatex(files: PaperFile[], mainFile: string): string {
   const main = files.find((f) => f.name === mainFile) ?? files[0];
   if (!main) return '';
-  const extras = files.filter((f) => f.name !== main.name);
+  const extras = files.filter(
+    (f) => f.name !== main.name && f.language !== 'image' && f.language !== 'binary' && f.encoding !== 'base64'
+  );
   if (extras.length === 0) return main.content;
 
   let bundled = main.content;
@@ -271,8 +328,7 @@ export function buildBundledLatex(files: PaperFile[], mainFile: string): string 
   return bundled;
 }
 
-export function triggerTextDownload(content: string, filename: string, mimeType: string): void {
-  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -283,12 +339,21 @@ export function triggerTextDownload(content: string, filename: string, mimeType:
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function triggerTextDownload(content: string, filename: string, mimeType: string): void {
+  const blob = new Blob([content], { type: `${mimeType};charset=utf-8` });
+  triggerBlobDownload(blob, filename);
+}
+
 /**
  * Generates and downloads a richly formatted PDF matching the viewer's exact paper size,
  * geometry margins, font sizes, bold/italic/smallCaps/colors, rules, spacing, titlesec
- * headings, Unicode math, and native vector TikZ diagrams.
+ * headings, Unicode math, uploaded images, and native vector TikZ diagrams.
  */
-export function generateAndDownloadPdf(parsed: ParsedLatexDocument, filename: string): void {
-  renderRichPdf(parsed, filename);
+export function generateAndDownloadPdf(
+  parsed: ParsedLatexDocument,
+  filename: string,
+  assets?: Record<string, PaperFile>
+): void {
+  renderRichPdf(parsed, filename, assets);
 }
 

@@ -2,19 +2,26 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  File as FileIcon,
   FileCode2,
   FilePlus2,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
+  Image as ImageIcon,
   ListTree,
   MoreVertical,
   Star,
   Upload,
 } from 'lucide-react';
 import type { OutlineItem, PaperFile, StorageStatus } from '../types';
-import { collectAllFolders, getFileBaseName, getFileDir } from '../utils/fileTree';
+import {
+  collectAllFolders,
+  getFileBaseName,
+  getFileDir,
+  inferLanguageFromName,
+} from '../utils/fileTree';
 
 interface FileSidebarProps {
   files: PaperFile[];
@@ -33,7 +40,17 @@ interface FileSidebarProps {
   onDownloadFile: (id: string) => void;
   onMoveFilesToFolder: (ids: string[], targetFolder: string) => void;
   onReorderAndMoveFiles: (ids: string[], targetFileId: string, position: 'before' | 'after') => void;
-  onUploadFile: (name: string, content: string) => void;
+  onUploadFile: (
+    name: string,
+    content: string,
+    meta?: {
+      language: PaperFile['language'];
+      encoding: 'utf8' | 'base64';
+      mimeType: string;
+      sizeBytes: number;
+    }
+  ) => void;
+  onUploadError?: (msg: string) => void;
   onJumpToSection: (item: OutlineItem) => void;
 }
 
@@ -66,6 +83,7 @@ export function FileSidebar({
   onMoveFilesToFolder,
   onReorderAndMoveFiles,
   onUploadFile,
+  onUploadError,
   onJumpToSection,
 }: FileSidebarProps) {
   const [creatingMode, setCreatingMode] = useState<'file' | 'folder' | null>(null);
@@ -109,6 +127,13 @@ export function FileSidebar({
       return next.length === prev.length ? prev : next;
     });
   }, [files, activeFileId]);
+
+  // Highlight newly activated file (e.g., uploaded or newly created)
+  useEffect(() => {
+    if (!activeFileId) return;
+    setSelectedIds((prev) => (prev.includes(activeFileId) ? prev : [activeFileId]));
+    setSelectionAnchorId(activeFileId);
+  }, [activeFileId]);
 
   // Close popup on outside click, Escape, or scroll
   useEffect(() => {
@@ -197,15 +222,43 @@ export function FileSidebar({
   };
 
   const handleUploadChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onUploadFile(file.name, reader.result);
+    const fileList = Array.from(e.target.files ?? []);
+    if (fileList.length === 0) return;
+
+    const MAX_RAW_BINARY_BYTES = Math.floor(1.9 * 1024 * 1024);
+    const MAX_RAW_TEXT_BYTES = 2 * 1024 * 1024;
+
+    for (const file of fileList) {
+      const language = inferLanguageFromName(file.name, file.type);
+      const isBinary = language === 'image' || language === 'binary';
+      const maxBytes = isBinary ? MAX_RAW_BINARY_BYTES : MAX_RAW_TEXT_BYTES;
+      if (file.size > maxBytes) {
+        onUploadError?.(
+          `"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max ~1.9 MB per uploaded file.`
+        );
+        continue;
       }
-    };
-    reader.readAsText(file);
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          onUploadFile(file.name, reader.result, {
+            language,
+            encoding: isBinary ? 'base64' : 'utf8',
+            mimeType: file.type || (isBinary ? 'application/octet-stream' : 'text/plain'),
+            sizeBytes: file.size,
+          });
+        }
+      };
+      reader.onerror = () => {
+        onUploadError?.(`Could not read "${file.name}".`);
+      };
+      if (isBinary) {
+        reader.readAsDataURL(file);
+      } else {
+        reader.readAsText(file);
+      }
+    }
     e.target.value = '';
   };
 
@@ -484,6 +537,10 @@ export function FileSidebar({
             >
               {file.language === 'bib' ? (
                 <FileText className="w-3.5 h-3.5 shrink-0 text-[#E5B073]" aria-hidden="true" />
+              ) : file.language === 'image' ? (
+                <ImageIcon className="w-3.5 h-3.5 shrink-0 text-[#7DD3FC]" aria-hidden="true" />
+              ) : file.language === 'binary' ? (
+                <FileIcon className="w-3.5 h-3.5 shrink-0 text-[#C4B5FD]" aria-hidden="true" />
               ) : (
                 <FileCode2
                   className={`w-3.5 h-3.5 shrink-0 ${isActive || isSelected ? 'text-[#B8A4F8]' : 'text-[#8E95B8]'}`}
@@ -707,7 +764,7 @@ export function FileSidebar({
             type="button"
             onClick={() => fileInputRef.current?.click()}
             aria-label="Upload file"
-            title="Upload .tex, .bib, or .txt file"
+            title="Upload any file (images, .tex, .bib, .pdf, etc.)"
             className="p-1.5 rounded text-[#A7AED0] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
@@ -715,7 +772,7 @@ export function FileSidebar({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".tex,.bib,.txt,.sty"
+            multiple
             onChange={handleUploadChange}
             className="hidden"
           />

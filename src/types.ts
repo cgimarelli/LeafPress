@@ -2,7 +2,10 @@ export interface PaperFile {
   id: string;
   name: string;
   content: string;
-  language: 'latex' | 'bib' | 'text';
+  language: 'latex' | 'bib' | 'text' | 'image' | 'binary';
+  encoding?: 'utf8' | 'base64';
+  mimeType?: string;
+  sizeBytes?: number;
   updatedAt: string;
 }
 

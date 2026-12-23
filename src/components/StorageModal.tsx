@@ -144,7 +144,10 @@ export function StorageModal({
             </h3>
             {isBlob ? (
               <p className="text-xs text-[#4F6058] leading-relaxed">
-                Every saved snapshot writes directly to your Vercel Blob store. Changes persist across deployments and devices.
+                Every saved snapshot writes directly to your Vercel Blob store as{' '}
+                <code className="font-code text-[#17211C]">leafpress/papers/{paper.id}.json</code>.
+                In the Vercel Blob dashboard, open the <strong>leafpress</strong> folder &rarr;{' '}
+                <strong>papers</strong> to view saved snapshots.
               </p>
             ) : isVercel ? (
               <ol className="text-xs text-[#4F6058] space-y-1.5 list-decimal pl-4 leading-relaxed">

@@ -6,6 +6,7 @@ import {
   PanelLeftOpen,
   Save,
 } from 'lucide-react';
+import { AssetViewer } from './components/AssetViewer';
 import { ExportModal } from './components/ExportModal';
 import { FileSidebar } from './components/FileSidebar';
 import { LatexCodeEditor } from './components/LatexCodeEditor';
@@ -15,12 +16,20 @@ import { StorageModal } from './components/StorageModal';
 import { TopBar } from './components/TopBar';
 import { createProjectFromTemplate, PAPER_TEMPLATES, type PaperTemplate } from './data/templates';
 import type { OutlineItem, PaperFile, PaperProject, PaperSummary, StorageStatus } from './types';
-import { buildFileMap, computeDocumentStats, triggerTextDownload } from './utils/exporters';
+import {
+  buildAssetMap,
+  buildFileMap,
+  computeDocumentStats,
+  triggerBlobDownload,
+  triggerTextDownload,
+} from './utils/exporters';
 import {
   collectAllFolders,
+  dataUrlToBlob,
   getFileBaseName,
   getFileDir,
   inferLanguageFromName,
+  isBinaryFile,
   joinFilePath,
   moveFilesToFolder,
   renameFolderPath,
@@ -74,6 +83,11 @@ export default function App() {
   const [splitPercent, setSplitPercent] = useState(49);
   const draggingSplitRef = useRef(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const paperRef = useRef<PaperProject>(paper);
+
+  useEffect(() => {
+    paperRef.current = paper;
+  }, [paper]);
 
   const [mobilePane, setMobilePane] = useState<'files' | 'editor' | 'preview'>('editor');
   const [papersModal, setPapersModal] = useState<'papers' | 'templates' | null>(null);
@@ -111,6 +125,7 @@ export default function App() {
   }, [paper.files, paper.mainFile]);
 
   const fileMap = useMemo(() => buildFileMap(paper.files), [paper.files]);
+  const assetMap = useMemo(() => buildAssetMap(paper.files), [paper.files]);
 
   // Initialize compiled snapshot on first mount
   useEffect(() => {
@@ -344,7 +359,7 @@ export default function App() {
     ) {
       return `"${validBase}" already exists in this folder.`;
     }
-    const nextLang = inferLanguageFromName(validBase);
+    const nextLang = isBinaryFile(target) ? target.language : inferLanguageFromName(validBase, target.mimeType);
     setPaper((prev) => ({
       ...prev,
       mainFile: prev.mainFile === target.name ? nextPath : prev.mainFile,
@@ -439,7 +454,13 @@ export default function App() {
     const target = paper.files.find((f) => f.id === id);
     if (!target) return;
     const baseName = getFileBaseName(target.name);
-    const mime = target.language === 'bib' ? 'application/x-bibtex' : 'text/plain';
+    if (isBinaryFile(target) && target.content.startsWith('data:')) {
+      const blob = dataUrlToBlob(target.content, target.mimeType || 'application/octet-stream');
+      triggerBlobDownload(blob, baseName);
+      showToast(`Downloaded ${baseName}`);
+      return;
+    }
+    const mime = target.language === 'bib' ? 'application/x-bibtex' : target.mimeType || 'text/plain';
     triggerTextDownload(target.content, baseName, mime);
     showToast(`Downloaded ${baseName}`);
   };
@@ -484,25 +505,43 @@ export default function App() {
     setSaveMessage('Unsaved changes');
   };
 
-  const handleUploadFile = (name: string, content: string) => {
-    const safeName = name.replace(/[^a-zA-Z0-9._ -]/g, '_');
-    if (paper.files.some((f) => f.name === safeName)) {
-      showToast(`A file named "${safeName}" already exists.`);
-      return;
+  const handleUploadFile = (
+    name: string,
+    content: string,
+    meta?: {
+      language: PaperFile['language'];
+      encoding: 'utf8' | 'base64';
+      mimeType: string;
+      sizeBytes: number;
     }
-    const language: PaperFile['language'] = safeName.endsWith('.bib')
-      ? 'bib'
-      : safeName.endsWith('.txt')
-      ? 'text'
-      : 'latex';
+  ) => {
+    const safeName = name.replace(/[^a-zA-Z0-9._ -]/g, '_');
+    const language = meta?.language ?? inferLanguageFromName(safeName, meta?.mimeType);
+    const newId = `file-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const newFile: PaperFile = {
-      id: `file-${Date.now().toString(36)}`,
+      id: newId,
       name: safeName,
       content,
       language,
+      ...(meta?.encoding ? { encoding: meta.encoding } : {}),
+      ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
+      ...(meta?.sizeBytes !== undefined ? { sizeBytes: meta.sizeBytes } : {}),
       updatedAt: new Date().toISOString(),
     };
-    setPaper((prev) => ({ ...prev, files: [...prev.files, newFile] }));
+    const exists = paperRef.current.files.some(
+      (f) => f.name.toLowerCase() === safeName.toLowerCase()
+    );
+    if (exists) {
+      showToast(`A file named "${safeName}" already exists.`);
+      return;
+    }
+    const nextPaper: PaperProject = {
+      ...paperRef.current,
+      files: [...paperRef.current.files, newFile],
+      updatedAt: new Date().toISOString(),
+    };
+    paperRef.current = nextPaper;
+    setPaper(nextPaper);
     setActiveFileId(newFile.id);
     setDirty(true);
     setSaveMessage('Unsaved changes');
@@ -770,6 +809,7 @@ export default function App() {
               onMoveFilesToFolder={handleMoveFilesToFolder}
               onReorderAndMoveFiles={handleReorderAndMoveFiles}
               onUploadFile={handleUploadFile}
+              onUploadError={showToast}
               onJumpToSection={handleJumpToSection}
             />
           </div>
@@ -799,6 +839,7 @@ export default function App() {
               onMoveFilesToFolder={handleMoveFilesToFolder}
               onReorderAndMoveFiles={handleReorderAndMoveFiles}
               onUploadFile={handleUploadFile}
+              onUploadError={showToast}
               onJumpToSection={handleJumpToSection}
             />
           </div>
@@ -807,17 +848,25 @@ export default function App() {
         {/* Editor + Preview Split Area (Desktop) */}
         <div className="hidden md:flex flex-1 min-w-0 h-full">
           <div style={{ width: `${splitPercent}%` }} className="h-full min-w-[260px]">
-            <LatexCodeEditor
-              filename={activeFile?.name ?? 'main.tex'}
-              value={activeFile?.content ?? ''}
-              wordCount={stats.words}
-              darkEditor={darkEditor}
-              jumpToLine={jumpToLine}
-              onChange={handleUpdateFileContent}
-              onToggleTheme={() => setDarkEditor((v) => !v)}
-              onRequestSave={() => void handleSavePaper()}
-              onRequestCompile={handleManualRecompile}
-            />
+            {activeFile && isBinaryFile(activeFile) ? (
+              <AssetViewer
+                file={activeFile}
+                onDownload={handleDownloadFile}
+                onCopySnippet={showToast}
+              />
+            ) : (
+              <LatexCodeEditor
+                filename={activeFile?.name ?? 'main.tex'}
+                value={activeFile?.content ?? ''}
+                wordCount={stats.words}
+                darkEditor={darkEditor}
+                jumpToLine={jumpToLine}
+                onChange={handleUpdateFileContent}
+                onToggleTheme={() => setDarkEditor((v) => !v)}
+                onRequestSave={() => void handleSavePaper()}
+                onRequestCompile={handleManualRecompile}
+              />
+            )}
           </div>
 
           <div
@@ -834,6 +883,7 @@ export default function App() {
           <div className="flex-1 min-w-[280px] h-full">
             <PdfPreview
               parsed={parsed}
+              assets={assetMap}
               autoCompile={autoCompile}
               compiling={compiling}
               lastCompiledAt={lastCompiledAt}
@@ -847,17 +897,25 @@ export default function App() {
         {/* Mobile Editor View */}
         {mobilePane === 'editor' && (
           <div className="md:hidden flex-1 min-w-0 h-full">
-            <LatexCodeEditor
-              filename={activeFile?.name ?? 'main.tex'}
-              value={activeFile?.content ?? ''}
-              wordCount={stats.words}
-              darkEditor={darkEditor}
-              jumpToLine={jumpToLine}
-              onChange={handleUpdateFileContent}
-              onToggleTheme={() => setDarkEditor((v) => !v)}
-              onRequestSave={() => void handleSavePaper()}
-              onRequestCompile={handleManualRecompile}
-            />
+            {activeFile && isBinaryFile(activeFile) ? (
+              <AssetViewer
+                file={activeFile}
+                onDownload={handleDownloadFile}
+                onCopySnippet={showToast}
+              />
+            ) : (
+              <LatexCodeEditor
+                filename={activeFile?.name ?? 'main.tex'}
+                value={activeFile?.content ?? ''}
+                wordCount={stats.words}
+                darkEditor={darkEditor}
+                jumpToLine={jumpToLine}
+                onChange={handleUpdateFileContent}
+                onToggleTheme={() => setDarkEditor((v) => !v)}
+                onRequestSave={() => void handleSavePaper()}
+                onRequestCompile={handleManualRecompile}
+              />
+            )}
           </div>
         )}
 
@@ -866,6 +924,7 @@ export default function App() {
           <div className="md:hidden flex-1 min-w-0 h-full">
             <PdfPreview
               parsed={parsed}
+              assets={assetMap}
               autoCompile={autoCompile}
               compiling={compiling}
               lastCompiledAt={lastCompiledAt}

@@ -79,11 +79,72 @@ export function collectAllFolders(files: PaperFile[], explicitFolders: string[] 
   return Array.from(set).sort((a, b) => a.localeCompare(b));
 }
 
-export function inferLanguageFromName(name: string): PaperFile['language'] {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.bib')) return 'bib';
-  if (lower.endsWith('.txt')) return 'text';
-  return 'latex';
+const IMAGE_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico', 'tif', 'tiff',
+]);
+const TEXT_EXTENSIONS = new Set([
+  'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml',
+  'dat', 'r', 'py', 'sh', 'css', 'html', 'htm', 'js', 'ts', 'tsx', 'jsx',
+]);
+const LATEX_EXTENSIONS = new Set([
+  'tex', 'sty', 'cls', 'bst', 'def', 'cfg', 'ltx', 'dtx', 'ins',
+  'bbl', 'aux', 'log', 'toc', 'out', 'lof', 'lot', 'idx', 'ind', 'ilg', 'synctex',
+]);
+
+export function getFileExtension(name: string): string {
+  const base = getFileBaseName(name);
+  const idx = base.lastIndexOf('.');
+  return idx === -1 ? '' : base.slice(idx + 1).toLowerCase();
+}
+
+export function inferLanguageFromName(name: string, mimeType?: string): PaperFile['language'] {
+  const ext = getFileExtension(name);
+  const mime = (mimeType || '').toLowerCase();
+  if (ext === 'bib' || mime.includes('bibtex')) return 'bib';
+  if (IMAGE_EXTENSIONS.has(ext) || mime.startsWith('image/')) return 'image';
+  if (LATEX_EXTENSIONS.has(ext)) return 'latex';
+  if (TEXT_EXTENSIONS.has(ext) || (mime.startsWith('text/') && !mime.includes('html'))) return 'text';
+  if (!ext && mime.startsWith('text/')) return 'text';
+  return 'binary';
+}
+
+export function isImageFile(file: Pick<PaperFile, 'language' | 'name' | 'mimeType'>): boolean {
+  return file.language === 'image';
+}
+
+export function isBinaryFile(file: Pick<PaperFile, 'language' | 'encoding'>): boolean {
+  return file.language === 'image' || file.language === 'binary' || file.encoding === 'base64';
+}
+
+export function isSafeImageDataUrl(value: string): boolean {
+  return /^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon|tiff);base64,[A-Za-z0-9+/=]+$/.test(
+    value
+  );
+}
+
+export function isSafePdfDataUrl(value: string): boolean {
+  return /^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/.test(value);
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function dataUrlToBlob(dataUrl: string, fallbackMime = 'application/octet-stream'): Blob {
+  const match = dataUrl.match(/^data:([^;,]+)?(?:;base64)?,(.*)$/);
+  if (!match) return new Blob([], { type: fallbackMime });
+  const mime = match[1] || fallbackMime;
+  const b64 = match[2] || '';
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
 }
 
 /**

@@ -12,7 +12,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { DiagnosticItem } from '../types';
+import type { DiagnosticItem, PaperFile } from '../types';
+import { lookupAssetFile } from '../utils/exporters';
+import { isSafeImageDataUrl } from '../utils/fileTree';
 import { preprocessMathLatex } from '../utils/latexMacros';
 import type {
   FontSizeToken,
@@ -27,6 +29,7 @@ import { parseTikzPicture } from '../utils/tikzRenderer';
 
 interface PdfPreviewProps {
   parsed: ParsedLatexDocument;
+  assets?: Record<string, PaperFile>;
   autoCompile: boolean;
   compiling: boolean;
   lastCompiledAt: string;
@@ -436,6 +439,7 @@ function getHeadingCss(spec: TitleFormatSpec | undefined, defaultAlign: 'left' |
 
 export function PdfPreview({
   parsed,
+  assets,
   autoCompile,
   compiling,
   lastCompiledAt,
@@ -842,18 +846,30 @@ export function PdfPreview({
           </figure>
         );
 
-      case 'figure':
+      case 'figure': {
+        const asset = lookupAssetFile(assets, block.src);
+        const hasImg = asset && asset.language === 'image' && isSafeImageDataUrl(asset.content);
         return (
           <figure key={bKey} className="my-5 break-inside-avoid">
-            <div className="mx-auto max-w-[85%] rounded border border-dashed border-[#C1C7DC] bg-[#F7F8FC] py-7 px-6 flex flex-col items-center justify-center text-center gap-2">
-              <ImageIcon className="w-7 h-7 text-[#6A7391]" aria-hidden="true" />
-              <p className="text-[12.5px] font-code text-[#474F6B]">
-                {block.src || 'figure.pdf'}
-              </p>
-              <p className="text-[11.5px] text-[#707896]">
-                External graphic asset slot — attach during final LaTeX build
-              </p>
-            </div>
+            {hasImg ? (
+              <img
+                src={asset.content}
+                alt={block.src || `Figure ${block.number ?? ''}`}
+                className="mx-auto max-w-[88%] max-h-[420px] object-contain block"
+              />
+            ) : (
+              <div className="mx-auto max-w-[85%] rounded border border-dashed border-[#C1C7DC] bg-[#F7F8FC] py-7 px-6 flex flex-col items-center justify-center text-center gap-2">
+                <ImageIcon className="w-7 h-7 text-[#6A7391]" aria-hidden="true" />
+                <p className="text-[12.5px] font-code text-[#474F6B]">
+                  {block.src || 'figure.pdf'}
+                </p>
+                <p className="text-[11.5px] text-[#707896]">
+                  {asset
+                    ? 'Preview unavailable for this file format — attached with project'
+                    : 'Upload this image in the Files sidebar to preview it inline'}
+                </p>
+              </div>
+            )}
             {block.caption && (
               <figcaption className="mt-2 mx-auto max-w-[88%] text-[0.9em] text-[#282F45] text-center">
                 <strong className="font-semibold">
@@ -864,6 +880,7 @@ export function PdfPreview({
             )}
           </figure>
         );
+      }
 
       case 'tikz':
         return (

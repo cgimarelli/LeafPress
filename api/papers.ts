@@ -14,7 +14,7 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > 2 * 1024 * 1024) {
+    if (total > 4.2 * 1024 * 1024) {
       throw new Error('PAYLOAD_TOO_LARGE');
     }
     chunks.push(buf);

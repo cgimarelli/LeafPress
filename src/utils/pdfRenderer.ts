@@ -7,8 +7,31 @@ import type {
   ParsedLatexDocument,
   TitleFormatSpec,
 } from './latexParser';
+import type { PaperFile } from '../types';
 import { preprocessMathLatex } from './latexMacros';
 import { parseTikzPicture } from './tikzRenderer';
+
+function findAssetForSrc(
+  assets: Record<string, PaperFile> | undefined,
+  src: string | undefined
+): PaperFile | undefined {
+  if (!assets || !src) return undefined;
+  const cleaned = src.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  if (!cleaned) return undefined;
+  const lower = cleaned.toLowerCase();
+  if (assets[cleaned]) return assets[cleaned];
+  if (assets[lower]) return assets[lower];
+  const slash = lower.lastIndexOf('/');
+  if (slash !== -1) {
+    const base = lower.slice(slash + 1);
+    if (assets[base]) return assets[base];
+    const dot = base.lastIndexOf('.');
+    if (dot !== -1 && assets[base.slice(0, dot)]) return assets[base.slice(0, dot)];
+  }
+  const dot = lower.lastIndexOf('.');
+  if (dot !== -1 && assets[lower.slice(0, dot)]) return assets[lower.slice(0, dot)];
+  return undefined;
+}
 
 export interface PaperDimensions {
   id: 'a4' | 'letter' | 'legal' | 'a5' | 'b5';
@@ -752,7 +775,11 @@ function drawVectorTikz(
  * exact paper size, margins, fonts, sizes, bold/italic/smallCaps, colors, rules, spacing,
  * titlesec alignments, tables, lists, citations, Unicode math, and vector TikZ diagrams.
  */
-export function renderRichPdf(parsed: ParsedLatexDocument, filename: string): void {
+export function renderRichPdf(
+  parsed: ParsedLatexDocument,
+  filename: string,
+  assets?: Record<string, PaperFile>
+): void {
   const { settings } = parsed;
   const dims = resolvePaperDimensions(settings.paperSize, settings.landscape);
   const doc = new jsPDF({
@@ -1369,21 +1396,57 @@ export function renderRichPdf(parsed: ParsedLatexDocument, filename: string): vo
         }
 
         case 'figure': {
-          ensureSpace(28);
-          doc.setDrawColor(193, 199, 220);
-          doc.setFillColor(247, 248, 252);
-          doc.setLineDashPattern([1.5, 1.2], 0);
-          doc.rect(xLeft + availWidth * 0.08, y, availWidth * 0.84, 20, 'FD');
-          doc.setLineDashPattern([], 0);
-          doc.setFont('courier', 'normal');
-          doc.setFontSize(8.5);
-          doc.setTextColor(71, 79, 107);
-          doc.text(block.src || 'figure.pdf', xLeft + availWidth / 2, y + 9, { align: 'center' });
-          doc.setFont('times', 'italic');
-          doc.setFontSize(8);
-          doc.setTextColor(112, 120, 150);
-          doc.text('External graphic asset slot — attach during final LaTeX build', xLeft + availWidth / 2, y + 14.5, { align: 'center' });
-          y += 23;
+          const asset = findAssetForSrc(assets, block.src);
+          let embedded = false;
+          if (asset && asset.language === 'image') {
+            const match = asset.content.match(/^data:image\/(png|jpe?g|webp);base64,/i);
+            if (match) {
+              const fmt = match[1].toLowerCase() === 'png' ? 'PNG' : match[1].toLowerCase() === 'webp' ? 'WEBP' : 'JPEG';
+              try {
+                const props = doc.getImageProperties(asset.content);
+                if (props.width > 0 && props.height > 0) {
+                  const maxW = availWidth * 0.85;
+                  const maxH = Math.min(pageHeight - marginTop - marginBottom - 20, 120);
+                  let drawW = maxW;
+                  let drawH = (props.height / props.width) * drawW;
+                  if (drawH > maxH) {
+                    drawH = maxH;
+                    drawW = (props.width / props.height) * drawH;
+                  }
+                  ensureSpace(drawH + 14);
+                  doc.addImage(asset.content, fmt, xLeft + (availWidth - drawW) / 2, y, drawW, drawH);
+                  y += drawH + 3;
+                  embedded = true;
+                }
+              } catch {
+                // Fall back to placeholder box if jsPDF cannot decode the image
+              }
+            }
+          }
+          if (!embedded) {
+            ensureSpace(28);
+            doc.setDrawColor(193, 199, 220);
+            doc.setFillColor(247, 248, 252);
+            doc.setLineDashPattern([1.5, 1.2], 0);
+            doc.rect(xLeft + availWidth * 0.08, y, availWidth * 0.84, 20, 'FD');
+            doc.setLineDashPattern([], 0);
+            doc.setFont('courier', 'normal');
+            doc.setFontSize(8.5);
+            doc.setTextColor(71, 79, 107);
+            doc.text(block.src || 'figure.pdf', xLeft + availWidth / 2, y + 9, { align: 'center' });
+            doc.setFont('times', 'italic');
+            doc.setFontSize(8);
+            doc.setTextColor(112, 120, 150);
+            doc.text(
+              asset
+                ? 'Attached graphic format cannot be embedded inline — download from Files'
+                : 'External graphic asset slot — attach during final LaTeX build',
+              xLeft + availWidth / 2,
+              y + 14.5,
+              { align: 'center' }
+            );
+            y += 23;
+          }
           if (block.caption) {
             renderInlineRuns(
               [
