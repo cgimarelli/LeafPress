@@ -504,4 +504,63 @@ test('fileTree helpers support folders, multi-select moves, reorder, and folder 
   assert.ok(fmap['bibliography']);
 });
 
+test('blobStorage supports custom-prefixed Vercel Blob tokens and nested folder paths', async () => {
+  const { getBlobTokenInfo, isSafeFileName, validatePaperInput } = await import('../../server/blobStorage');
 
+  // Safe relative folder paths
+  assert.equal(isSafeFileName('main.tex'), true);
+  assert.equal(isSafeFileName('sections/intro.tex'), true);
+  assert.equal(isSafeFileName('a/b/c.bib'), true);
+  assert.equal(isSafeFileName('../etc/passwd'), false);
+  assert.equal(isSafeFileName('/abs.tex'), false);
+  assert.equal(isSafeFileName('dir//file.tex'), false);
+  assert.equal(isSafeFileName('dir\\file.tex'), false);
+  assert.equal(isSafeFileName(''), false);
+
+  // validatePaperInput preserves valid folders and nested files, drops unsafe folders
+  const validated = validatePaperInput({
+    id: 'paper-folder-test',
+    title: 'Folder Test Paper',
+    mainFile: 'main.tex',
+    folders: ['sections', 'refs', '../bad'],
+    files: [
+      { id: 'f1', name: 'main.tex', content: '\\input{sections/intro}', language: 'latex' },
+      { id: 'f2', name: 'sections/intro.tex', content: '\\section{Intro}', language: 'latex' },
+    ],
+  });
+  assert.equal(validated.ok, true);
+  if (validated.ok) {
+    assert.deepEqual(validated.data.folders, ['sections', 'refs']);
+    assert.equal(validated.data.files[1].name, 'sections/intro.tex');
+  }
+
+  // Token detection picks up direct BLOB_READ_WRITE_TOKEN and custom-prefixed *_READ_WRITE_TOKEN
+  const savedDirect = process.env.BLOB_READ_WRITE_TOKEN;
+  const savedCustom = process.env.LEAFPRESS_READ_WRITE_TOKEN;
+  const savedOther = process.env.OTHER_READ_WRITE_TOKEN;
+  try {
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    delete process.env.LEAFPRESS_READ_WRITE_TOKEN;
+    process.env.OTHER_READ_WRITE_TOKEN = 'not_a_blob_token';
+    assert.equal(getBlobTokenInfo(), null);
+
+    process.env.LEAFPRESS_READ_WRITE_TOKEN = 'vercel_blob_rw_test123';
+    assert.deepEqual(getBlobTokenInfo(), {
+      token: 'vercel_blob_rw_test123',
+      envVar: 'LEAFPRESS_READ_WRITE_TOKEN',
+    });
+
+    process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_direct456';
+    assert.deepEqual(getBlobTokenInfo(), {
+      token: 'vercel_blob_rw_direct456',
+      envVar: 'BLOB_READ_WRITE_TOKEN',
+    });
+  } finally {
+    if (savedDirect === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
+    else process.env.BLOB_READ_WRITE_TOKEN = savedDirect;
+    if (savedCustom === undefined) delete process.env.LEAFPRESS_READ_WRITE_TOKEN;
+    else process.env.LEAFPRESS_READ_WRITE_TOKEN = savedCustom;
+    if (savedOther === undefined) delete process.env.OTHER_READ_WRITE_TOKEN;
+    else process.env.OTHER_READ_WRITE_TOKEN = savedOther;
+  }
+});

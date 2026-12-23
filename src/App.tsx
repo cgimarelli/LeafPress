@@ -57,6 +57,7 @@ export default function App() {
     configured: false,
     label: 'Local workspace storage',
   });
+  const [checkingStorage, setCheckingStorage] = useState(false);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [darkEditor, setDarkEditor] = useState(false);
@@ -152,6 +153,22 @@ export default function App() {
       // Keep editor usable even if network call fails momentarily
     } finally {
       setLoadingPapers(false);
+    }
+  }, []);
+
+  const refreshStorageStatus = useCallback(async () => {
+    setCheckingStorage(true);
+    try {
+      const res = await fetch('/api/storage-status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const status = (await res.json()) as StorageStatus;
+      if (status && (status.mode === 'vercel-blob' || status.mode === 'local')) {
+        setStorageStatus(status);
+      }
+    } catch {
+      // Keep current status visible on transient errors
+    } finally {
+      setCheckingStorage(false);
     }
   }, []);
 
@@ -893,6 +910,8 @@ export default function App() {
           paper={paper}
           storageStatus={storageStatus}
           saving={saving}
+          checkingStatus={checkingStorage}
+          onRefreshStatus={refreshStorageStatus}
           onSaveNow={() => void handleSavePaper()}
           onClose={() => setStorageOpen(false)}
         />

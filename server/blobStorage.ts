@@ -18,24 +18,46 @@ function assertConfinedDataPath(target: string): string {
   return resolved;
 }
 
+export function getBlobTokenInfo(): { token: string; envVar: string } | null {
+  const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (direct) {
+    return { token: direct, envVar: 'BLOB_READ_WRITE_TOKEN' };
+  }
+  // Support custom Vercel Blob store prefixes (e.g. LEAFPRESS_READ_WRITE_TOKEN)
+  for (const [key, raw] of Object.entries(process.env)) {
+    const val = raw?.trim();
+    if (!val) continue;
+    if (
+      (key.endsWith('_READ_WRITE_TOKEN') || key.endsWith('_BLOB_TOKEN')) &&
+      val.startsWith('vercel_blob_rw_')
+    ) {
+      return { token: val, envVar: key };
+    }
+  }
+  return null;
+}
+
 export function getBlobToken(): string | undefined {
-  const token = process.env.BLOB_READ_WRITE_TOKEN?.trim();
-  return token ? token : undefined;
+  return getBlobTokenInfo()?.token;
 }
 
 export function getStorageStatus(): StorageStatus {
-  const token = getBlobToken();
-  if (token) {
+  const info = getBlobTokenInfo();
+  const environment = process.env.VERCEL_ENV || (process.env.VERCEL ? 'vercel' : 'local');
+  if (info) {
     return {
       mode: 'vercel-blob',
       configured: true,
       label: 'Vercel Blob connected',
+      tokenEnvVar: info.envVar,
+      environment,
     };
   }
   return {
     mode: 'local',
     configured: false,
     label: 'Local workspace storage',
+    environment,
   };
 }
 
@@ -46,11 +68,18 @@ export function isValidPaperId(id: string): boolean {
 export function isSafeFileName(name: string): boolean {
   if (typeof name !== 'string') return false;
   const trimmed = name.trim();
-  if (!trimmed || trimmed.length > 100) return false;
-  if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
+  if (!trimmed || trimmed.length > 180) return false;
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.endsWith('/') ||
+    trimmed.includes('//') ||
+    trimmed.includes('..') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\0')
+  ) {
     return false;
   }
-  return /^[a-zA-Z0-9._ -]+$/.test(trimmed);
+  return trimmed.split('/').every((seg) => seg.length > 0 && /^[a-zA-Z0-9._ -]+$/.test(seg));
 }
 
 function estimateWordCount(paper: PaperProject): number {
@@ -149,6 +178,19 @@ export function validatePaperInput(input: unknown): { ok: true; data: PaperProje
   const rawMain = typeof obj.mainFile === 'string' ? obj.mainFile.trim() : files[0].name;
   const mainFile = seenNames.has(rawMain) ? rawMain : files[0].name;
 
+  const folders: string[] = [];
+  if (Array.isArray(obj.folders)) {
+    const seenFolders = new Set<string>();
+    for (const rawFolder of obj.folders) {
+      if (typeof rawFolder !== 'string') continue;
+      const fTrim = rawFolder.trim().replace(/^\/+|\/+$/g, '');
+      if (fTrim && isSafeFileName(fTrim) && !seenFolders.has(fTrim)) {
+        seenFolders.add(fTrim);
+        folders.push(fTrim);
+      }
+    }
+  }
+
   return {
     ok: true,
     data: {
@@ -157,6 +199,7 @@ export function validatePaperInput(input: unknown): { ok: true; data: PaperProje
       description,
       mainFile,
       files,
+      ...(folders.length > 0 ? { folders } : {}),
       createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : now,
       updatedAt: now,
     },
@@ -244,8 +287,9 @@ export async function savePaper(paper: PaperProject): Promise<PaperProject> {
 
   if (token) {
     const pathname = `${PAPER_PREFIX}${record.id}.json`;
+    const access = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
     const blob = await put(pathname, JSON.stringify(record, null, 2), {
-      access: 'public',
+      access,
       contentType: 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,

@@ -1,10 +1,13 @@
-import { Cloud, HardDrive, Save, X } from 'lucide-react';
+import { useEffect } from 'react';
+import { Cloud, HardDrive, RefreshCw, Save, X } from 'lucide-react';
 import type { PaperProject, StorageStatus } from '../types';
 
 interface StorageModalProps {
   paper: PaperProject;
   storageStatus: StorageStatus;
   saving: boolean;
+  checkingStatus?: boolean;
+  onRefreshStatus: () => void | Promise<void>;
   onSaveNow: () => void;
   onClose: () => void;
 }
@@ -13,10 +16,18 @@ export function StorageModal({
   paper,
   storageStatus,
   saving,
+  checkingStatus = false,
+  onRefreshStatus,
   onSaveNow,
   onClose,
 }: StorageModalProps) {
   const isBlob = storageStatus.mode === 'vercel-blob';
+  const environment = storageStatus.environment || 'local';
+  const isVercel = environment !== 'local';
+
+  useEffect(() => {
+    void onRefreshStatus();
+  }, [onRefreshStatus]);
 
   return (
     <div
@@ -59,14 +70,41 @@ export function StorageModal({
                 </p>
                 <p className="text-xs text-[#5E6F67] mt-1 leading-relaxed">
                   {isBlob
-                    ? 'Papers are stored directly in your connected Vercel Blob store under leafpress/papers/.'
+                    ? `Papers are stored directly in your connected Vercel Blob store under leafpress/papers/.`
+                    : isVercel
+                    ? `No BLOB_READ_WRITE_TOKEN (or prefixed *_READ_WRITE_TOKEN) was found in this Vercel ${environment} deployment.`
                     : 'No BLOB_READ_WRITE_TOKEN detected in this environment. Papers persist locally in .data/papers.json until deployed to Vercel with Blob attached.'}
                 </p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => void onRefreshStatus()}
+              disabled={checkingStatus}
+              className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#3B4A43] border border-[#D4DAD6] hover:bg-[#F2F4F3] disabled:opacity-60 rounded-md cursor-pointer"
+              title="Recheck storage connection status"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${checkingStatus ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {checkingStatus ? 'Checking' : 'Recheck'}
+            </button>
           </div>
 
           <div className="space-y-1.5 text-xs">
+            <div className="flex items-center justify-between py-1">
+              <span className="text-[#5E6F67]">Environment</span>
+              <span className="font-code text-[#17211C]">{environment}</span>
+            </div>
+            {isBlob && (
+              <div className="flex items-center justify-between py-1">
+                <span className="text-[#5E6F67]">Token variable</span>
+                <span className="font-code text-[#17211C]">
+                  {storageStatus.tokenEnvVar || 'BLOB_READ_WRITE_TOKEN'}
+                </span>
+              </div>
+            )}
             <div className="flex items-center justify-between py-1">
               <span className="text-[#5E6F67]">Active paper ID</span>
               <span className="font-code text-[#17211C]">{paper.id}</span>
@@ -85,15 +123,40 @@ export function StorageModal({
 
           <div className="pt-4 border-t border-[#E8ECE9]">
             <h3 className="text-xs font-semibold text-[#17211C] mb-2">
-              Deploying with GitHub &amp; Vercel Blob
+              {isBlob
+                ? 'Cloud Storage Active'
+                : isVercel
+                ? 'Finish Connecting Vercel Blob'
+                : 'Deploying with GitHub & Vercel Blob'}
             </h3>
-            <ol className="text-xs text-[#4F6058] space-y-1.5 list-decimal pl-4 leading-relaxed">
-              <li>Push this repository to GitHub and import it into Vercel.</li>
-              <li>Open your Vercel project, go to Storage, and connect a Blob store.</li>
-              <li>
-                Vercel automatically provides <code className="font-code text-[#17211C]">BLOB_READ_WRITE_TOKEN</code> on redeploy, switching this app to cloud storage automatically.
-              </li>
-            </ol>
+            {isBlob ? (
+              <p className="text-xs text-[#4F6058] leading-relaxed">
+                Every saved snapshot writes directly to your Vercel Blob store. Changes persist across deployments and devices.
+              </p>
+            ) : isVercel ? (
+              <ol className="text-xs text-[#4F6058] space-y-1.5 list-decimal pl-4 leading-relaxed">
+                <li>
+                  In Vercel <strong>Storage</strong>, verify your Blob store is connected to this project and checked for <strong>Production</strong>.
+                </li>
+                <li>
+                  In <strong>Settings &rarr; Environment Variables</strong>, confirm{' '}
+                  <code className="font-code text-[#17211C]">BLOB_READ_WRITE_TOKEN</code> (or a prefixed{' '}
+                  <code className="font-code text-[#17211C]">*_READ_WRITE_TOKEN</code>) is scoped to <strong>Production</strong>.
+                </li>
+                <li>
+                  Trigger a fresh <strong>Redeploy</strong> from the <strong>Deployments</strong> tab so Vercel injects the token into the new build.
+                </li>
+              </ol>
+            ) : (
+              <ol className="text-xs text-[#4F6058] space-y-1.5 list-decimal pl-4 leading-relaxed">
+                <li>Push this repository to GitHub and import it into Vercel.</li>
+                <li>Open your Vercel project, go to Storage, and connect a Blob store for Production.</li>
+                <li>
+                  Redeploy your project so Vercel injects{' '}
+                  <code className="font-code text-[#17211C]">BLOB_READ_WRITE_TOKEN</code> (custom prefixes are also auto-detected).
+                </li>
+              </ol>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">

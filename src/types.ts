@@ -35,6 +35,8 @@ export interface StorageStatus {
   mode: 'vercel-blob' | 'local';
   configured: boolean;
   label: string;
+  tokenEnvVar?: string;
+  environment?: string;
 }
 
 export interface DiagnosticItem {
