@@ -564,3 +564,59 @@ test('blobStorage supports custom-prefixed Vercel Blob tokens and nested folder 
     else process.env.OTHER_READ_WRITE_TOKEN = savedOther;
   }
 });
+
+test('blobStorage detects Vercel Blob v3 OIDC auth via BLOB_STORE_ID and custom *_STORE_ID', async () => {
+  const { getBlobAuthInfo, getBlobStoreIdInfo } = await import('../../server/blobStorage');
+
+  const keys = ['BLOB_STORE_ID', 'LEAFPRESS_STORE_ID', 'VERCEL', 'VERCEL_ENV', 'VERCEL_OIDC_TOKEN', 'BLOB_READ_WRITE_TOKEN'] as const;
+  const saved: Partial<Record<(typeof keys)[number], string>> = {};
+  for (const k of keys) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+
+  try {
+    assert.equal(getBlobStoreIdInfo(), null);
+    assert.equal(getBlobAuthInfo(), null);
+
+    // Production Vercel with BLOB_STORE_ID (no static BLOB_READ_WRITE_TOKEN)
+    process.env.BLOB_STORE_ID = 'store_abc123';
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    assert.deepEqual(getBlobStoreIdInfo(), {
+      storeId: 'store_abc123',
+      envVar: 'BLOB_STORE_ID',
+    });
+    assert.deepEqual(getBlobAuthInfo(), {
+      mode: 'oidc',
+      storeId: 'store_abc123',
+      envVar: 'BLOB_STORE_ID',
+    });
+
+    // Custom-prefixed store ID with local VERCEL_OIDC_TOKEN
+    delete process.env.BLOB_STORE_ID;
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    process.env.LEAFPRESS_STORE_ID = 'store_custom999';
+    process.env.VERCEL_OIDC_TOKEN = 'oidc_test_token';
+    assert.deepEqual(getBlobAuthInfo(), {
+      mode: 'oidc',
+      storeId: 'store_custom999',
+      envVar: 'LEAFPRESS_STORE_ID',
+    });
+
+    // Falls back to legacy token when OIDC runtime is not present
+    delete process.env.VERCEL_OIDC_TOKEN;
+    process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_fallback';
+    assert.deepEqual(getBlobAuthInfo(), {
+      mode: 'token',
+      token: 'vercel_blob_rw_fallback',
+      envVar: 'BLOB_READ_WRITE_TOKEN',
+    });
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});

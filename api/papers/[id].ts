@@ -54,7 +54,8 @@ export default async function handler(req: IncomingMessage & { query?: Record<st
         return;
       }
       sendJson(res, 200, { paper });
-    } catch {
+    } catch (err) {
+      console.error('GET /api/papers/[id] failed:', err instanceof Error ? err.message : err);
       sendJson(res, 500, { error: 'Unable to load the requested paper.' });
     }
     return;
@@ -70,7 +71,8 @@ export default async function handler(req: IncomingMessage & { query?: Record<st
       }
       const saved = await savePaper(validation.data);
       sendJson(res, 200, { paper: saved, storage: getStorageStatus() });
-    } catch {
+    } catch (err) {
+      console.error('PUT /api/papers/[id] failed:', err instanceof Error ? err.message : err);
       sendJson(res, 500, { error: 'Unable to update paper.' });
     }
     return;
@@ -84,7 +86,8 @@ export default async function handler(req: IncomingMessage & { query?: Record<st
         return;
       }
       sendJson(res, 200, { deleted: true, id });
-    } catch {
+    } catch (err) {
+      console.error('DELETE /api/papers/[id] failed:', err instanceof Error ? err.message : err);
       sendJson(res, 500, { error: 'Unable to delete paper.' });
     }
     return;

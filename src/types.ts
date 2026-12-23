@@ -36,6 +36,7 @@ export interface StorageStatus {
   configured: boolean;
   label: string;
   tokenEnvVar?: string;
+  authMode?: 'oidc' | 'token';
   environment?: string;
 }
 

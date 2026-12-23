@@ -72,8 +72,8 @@ export function StorageModal({
                   {isBlob
                     ? `Papers are stored directly in your connected Vercel Blob store under leafpress/papers/.`
                     : isVercel
-                    ? `No BLOB_READ_WRITE_TOKEN (or prefixed *_READ_WRITE_TOKEN) was found in this Vercel ${environment} deployment.`
-                    : 'No BLOB_READ_WRITE_TOKEN detected in this environment. Papers persist locally in .data/papers.json until deployed to Vercel with Blob attached.'}
+                    ? `No BLOB_STORE_ID (OIDC) or BLOB_READ_WRITE_TOKEN was found in this Vercel ${environment} deployment.`
+                    : 'No BLOB_STORE_ID or BLOB_READ_WRITE_TOKEN detected in this environment. Papers persist locally in .data/papers.json until deployed to Vercel with Blob attached.'}
                 </p>
               </div>
             </div>
@@ -98,12 +98,25 @@ export function StorageModal({
               <span className="font-code text-[#17211C]">{environment}</span>
             </div>
             {isBlob && (
-              <div className="flex items-center justify-between py-1">
-                <span className="text-[#5E6F67]">Token variable</span>
-                <span className="font-code text-[#17211C]">
-                  {storageStatus.tokenEnvVar || 'BLOB_READ_WRITE_TOKEN'}
-                </span>
-              </div>
+              <>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-[#5E6F67]">Auth mode</span>
+                  <span className="font-code text-[#17211C]">
+                    {storageStatus.authMode === 'oidc' ? 'Vercel OIDC' : 'Read-write token'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-1">
+                  <span className="text-[#5E6F67]">
+                    {storageStatus.authMode === 'oidc' ? 'Store ID variable' : 'Token variable'}
+                  </span>
+                  <span className="font-code text-[#17211C]">
+                    {storageStatus.tokenEnvVar ||
+                      (storageStatus.authMode === 'oidc'
+                        ? 'BLOB_STORE_ID'
+                        : 'BLOB_READ_WRITE_TOKEN')}
+                  </span>
+                </div>
+              </>
             )}
             <div className="flex items-center justify-between py-1">
               <span className="text-[#5E6F67]">Active paper ID</span>
@@ -140,8 +153,8 @@ export function StorageModal({
                 </li>
                 <li>
                   In <strong>Settings &rarr; Environment Variables</strong>, confirm{' '}
-                  <code className="font-code text-[#17211C]">BLOB_READ_WRITE_TOKEN</code> (or a prefixed{' '}
-                  <code className="font-code text-[#17211C]">*_READ_WRITE_TOKEN</code>) is scoped to <strong>Production</strong>.
+                  <code className="font-code text-[#17211C]">BLOB_STORE_ID</code> (OIDC) or{' '}
+                  <code className="font-code text-[#17211C]">BLOB_READ_WRITE_TOKEN</code> is scoped to <strong>Production</strong>.
                 </li>
                 <li>
                   Trigger a fresh <strong>Redeploy</strong> from the <strong>Deployments</strong> tab so Vercel injects the token into the new build.

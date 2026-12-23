@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { del, head, list, put } from '@vercel/blob';
+import { del, get, head, list, put } from '@vercel/blob';
 import type { PaperFile, PaperProject, PaperSummary, StorageStatus } from '../src/types.ts';
 
 const PAPER_PREFIX = 'leafpress/papers/';
@@ -16,6 +16,26 @@ function assertConfinedDataPath(target: string): string {
     throw new Error('Invalid storage path');
   }
   return resolved;
+}
+
+export type BlobAuthInfo =
+  | { mode: 'oidc'; storeId: string; envVar: string }
+  | { mode: 'token'; token: string; envVar: string };
+
+export function getBlobStoreIdInfo(): { storeId: string; envVar: string } | null {
+  const direct = process.env.BLOB_STORE_ID?.trim();
+  if (direct) {
+    return { storeId: direct, envVar: 'BLOB_STORE_ID' };
+  }
+  // Support custom Vercel Blob store prefixes (e.g. LEAFPRESS_STORE_ID)
+  for (const [key, raw] of Object.entries(process.env)) {
+    const val = raw?.trim();
+    if (!val) continue;
+    if (key.endsWith('_STORE_ID') && val.startsWith('store_')) {
+      return { storeId: val, envVar: key };
+    }
+  }
+  return null;
 }
 
 export function getBlobTokenInfo(): { token: string; envVar: string } | null {
@@ -37,19 +57,39 @@ export function getBlobTokenInfo(): { token: string; envVar: string } | null {
   return null;
 }
 
+export function getBlobAuthInfo(): BlobAuthInfo | null {
+  const storeInfo = getBlobStoreIdInfo();
+  if (
+    storeInfo &&
+    (process.env.VERCEL || process.env.VERCEL_ENV || process.env.VERCEL_OIDC_TOKEN?.trim())
+  ) {
+    return { mode: 'oidc', storeId: storeInfo.storeId, envVar: storeInfo.envVar };
+  }
+  const tokenInfo = getBlobTokenInfo();
+  if (tokenInfo) {
+    return { mode: 'token', token: tokenInfo.token, envVar: tokenInfo.envVar };
+  }
+  return null;
+}
+
+function blobAuthOptions(auth: BlobAuthInfo): { token?: string; storeId?: string } {
+  return auth.mode === 'oidc' ? { storeId: auth.storeId } : { token: auth.token };
+}
+
 export function getBlobToken(): string | undefined {
   return getBlobTokenInfo()?.token;
 }
 
 export function getStorageStatus(): StorageStatus {
-  const info = getBlobTokenInfo();
+  const auth = getBlobAuthInfo();
   const environment = process.env.VERCEL_ENV || (process.env.VERCEL ? 'vercel' : 'local');
-  if (info) {
+  if (auth) {
     return {
       mode: 'vercel-blob',
       configured: true,
       label: 'Vercel Blob connected',
-      tokenEnvVar: info.envVar,
+      tokenEnvVar: auth.envVar,
+      authMode: auth.mode,
       environment,
     };
   }
@@ -230,16 +270,47 @@ async function writeLocalStore(store: Record<string, PaperProject>): Promise<voi
   await fs.rename(tempPath, safePath);
 }
 
+async function readBlobJson(
+  pathname: string,
+  url: string,
+  auth: BlobAuthInfo
+): Promise<PaperProject | null> {
+  const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+  const authOpts = blobAuthOptions(auth);
+  try {
+    const result = await get(pathname, { access, useCache: false, ...authOpts });
+    if (result && result.statusCode === 200) {
+      const text = await new Response(result.stream).text();
+      return JSON.parse(text) as PaperProject;
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+      const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
+      try {
+        const result = await get(pathname, { access: altAccess, useCache: false, ...authOpts });
+        if (result && result.statusCode === 200) {
+          const text = await new Response(result.stream).text();
+          return JSON.parse(text) as PaperProject;
+        }
+      } catch {
+        // Fall back to direct fetch below for public stores
+      }
+    }
+  }
+  const res = await fetch(url, { headers: { 'Cache-Control': 'no-cache' } });
+  if (!res.ok) return null;
+  return (await res.json()) as PaperProject;
+}
+
 export async function listPapers(): Promise<PaperSummary[]> {
-  const token = getBlobToken();
-  if (token) {
-    const result = await list({ prefix: PAPER_PREFIX, token });
+  const auth = getBlobAuthInfo();
+  if (auth) {
+    const result = await list({ prefix: PAPER_PREFIX, ...blobAuthOptions(auth) });
     const summaries: PaperSummary[] = [];
     for (const blob of result.blobs) {
       try {
-        const res = await fetch(blob.url);
-        if (!res.ok) continue;
-        const paper = (await res.json()) as PaperProject;
+        const paper = await readBlobJson(blob.pathname, blob.url, auth);
         if (paper && isValidPaperId(paper.id)) {
           paper.blobUrl = blob.url;
           summaries.push(toSummary(paper));
@@ -259,15 +330,14 @@ export async function listPapers(): Promise<PaperSummary[]> {
 
 export async function getPaperById(id: string): Promise<PaperProject | null> {
   if (!isValidPaperId(id)) return null;
-  const token = getBlobToken();
+  const auth = getBlobAuthInfo();
 
-  if (token) {
+  if (auth) {
     const pathname = `${PAPER_PREFIX}${id}.json`;
     try {
-      const meta = await head(pathname, { token });
-      const res = await fetch(meta.url);
-      if (!res.ok) return null;
-      const paper = (await res.json()) as PaperProject;
+      const meta = await head(pathname, blobAuthOptions(auth));
+      const paper = await readBlobJson(pathname, meta.url, auth);
+      if (!paper) return null;
       paper.blobUrl = meta.url;
       paper.storageKey = pathname;
       return paper;
@@ -281,20 +351,31 @@ export async function getPaperById(id: string): Promise<PaperProject | null> {
 }
 
 export async function savePaper(paper: PaperProject): Promise<PaperProject> {
-  const token = getBlobToken();
+  const auth = getBlobAuthInfo();
   const now = new Date().toISOString();
   const record: PaperProject = { ...paper, updatedAt: now };
 
-  if (token) {
+  if (auth) {
     const pathname = `${PAPER_PREFIX}${record.id}.json`;
-    const access = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
-    const blob = await put(pathname, JSON.stringify(record, null, 2), {
-      access,
+    const access: 'public' | 'private' = process.env.BLOB_ACCESS === 'private' ? 'private' : 'public';
+    const putOpts = {
       contentType: 'application/json',
       addRandomSuffix: false,
       allowOverwrite: true,
-      token,
-    });
+      ...blobAuthOptions(auth),
+    };
+    let blob;
+    try {
+      blob = await put(pathname, JSON.stringify(record, null, 2), { ...putOpts, access });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!process.env.BLOB_ACCESS && /private|public|access/i.test(msg)) {
+        const altAccess: 'public' | 'private' = access === 'private' ? 'public' : 'private';
+        blob = await put(pathname, JSON.stringify(record, null, 2), { ...putOpts, access: altAccess });
+      } else {
+        throw err;
+      }
+    }
     return {
       ...record,
       storageKey: pathname,
@@ -316,12 +397,12 @@ export async function savePaper(paper: PaperProject): Promise<PaperProject> {
 
 export async function deletePaper(id: string): Promise<boolean> {
   if (!isValidPaperId(id)) return false;
-  const token = getBlobToken();
+  const auth = getBlobAuthInfo();
 
-  if (token) {
+  if (auth) {
     const pathname = `${PAPER_PREFIX}${id}.json`;
     try {
-      await del(pathname, { token });
+      await del(pathname, blobAuthOptions(auth));
       return true;
     } catch {
       return false;

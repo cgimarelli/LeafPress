@@ -28,7 +28,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     try {
       const papers = await listPapers();
       sendJson(res, 200, { papers, storage: getStorageStatus() });
-    } catch {
+    } catch (err) {
+      console.error('GET /api/papers failed:', err instanceof Error ? err.message : err);
       sendJson(res, 500, { error: 'Unable to load saved papers.' });
     }
     return;
@@ -49,6 +50,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         sendJson(res, 413, { error: 'Payload exceeds 2 MB limit.' });
         return;
       }
+      console.error('POST /api/papers failed:', err instanceof Error ? err.message : err);
       sendJson(res, 500, { error: 'Unable to save paper to storage.' });
     }
     return;
