@@ -884,4 +884,54 @@ test('isPaperSnapshotBlobPath matches only top-level paper JSON blobs and skips 
   assert.equal(isPaperSnapshotBlobPath('other/paper.json'), false);
 });
 
+test('parseAssetBlobKey and reconcilePaperAssets recover uploaded Blob images into Figures/ cleanly', async () => {
+  const { parseAssetBlobKey, reconcilePaperAssets } = await import('../../server/blobStorage');
+
+  const key = 'leafpress/papers/paper-mxzf03c9-fh799/assets/file-my01vfyr-r5ar-fig1_hybrid_substrate_and_holonomy.png';
+  assert.deepEqual(parseAssetBlobKey(key), {
+    paperId: 'paper-mxzf03c9-fh799',
+    fileId: 'file-my01vfyr-r5ar',
+    filename: 'fig1_hybrid_substrate_and_holonomy.png',
+  });
+
+  const paper = {
+    id: 'paper-mxzf03c9-fh799',
+    title: 'TLM Paper',
+    description: '',
+    mainFile: 'main.tex',
+    folders: ['Figures', 'Scripts'],
+    createdAt: '2026-12-23T00:00:00.000Z',
+    updatedAt: '2026-12-23T01:00:00.000Z',
+    files: [
+      {
+        id: 'paper-mxzf03c9-fh799-f1',
+        name: 'main.tex',
+        language: 'latex' as const,
+        content: '\\includegraphics[width=0.96\\textwidth]{Figures/1-fig1_hybrid_substrate_and_holonomy.png}',
+        updatedAt: '2026-12-23T01:00:00.000Z',
+      },
+    ],
+  };
+
+  const reconciled = reconcilePaperAssets(paper, [
+    { pathname: key, size: 1330000, uploadedAt: '2026-12-23T11:45:00.000Z' },
+  ]);
+  assert.equal(reconciled.files.length, 2);
+  const fig = reconciled.files[1];
+  assert.equal(fig.id, 'file-my01vfyr-r5ar');
+  assert.equal(fig.name, 'Figures/fig1_hybrid_substrate_and_holonomy.png');
+  assert.equal(fig.language, 'image');
+  assert.equal(fig.mimeType, 'image/png');
+  assert.equal(fig.sizeBytes, 1330000);
+  assert.equal(fig.storageKey, key);
+  assert.equal(fig.content, '');
+
+  // Calling reconcilePaperAssets again with the same blob must NOT duplicate it
+  const twice = reconcilePaperAssets(reconciled, [
+    { pathname: key, size: 1330000, uploadedAt: '2026-12-23T11:45:00.000Z' },
+  ]);
+  assert.equal(twice.files.length, 2);
+});
+
+
 

@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  deleteAssetBuffer,
   deletePaper,
   getAssetBuffer,
   getPaperById,
@@ -96,6 +97,21 @@ app.post('/api/assets', async (req, res) => {
     }
     console.error('Failed to store asset:', err);
     res.status(500).json({ error: 'Unable to store asset.' });
+  }
+});
+
+app.delete('/api/assets', async (req, res) => {
+  const key = typeof req.query.key === 'string' ? req.query.key : '';
+  if (!isValidAssetKey(key)) {
+    res.status(400).json({ error: 'Invalid asset key.' });
+    return;
+  }
+  try {
+    const deleted = await deleteAssetBuffer(key);
+    res.json({ deleted, key });
+  } catch (err) {
+    console.error('Failed to delete asset:', err);
+    res.status(500).json({ error: 'Unable to delete asset.' });
   }
 });
 

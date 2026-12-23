@@ -531,24 +531,36 @@ export default function App() {
 
   const handleDeleteFiles = (ids: string[]) => {
     const idSet = new Set(ids);
-    const remaining = paper.files.filter((f) => !idSet.has(f.id));
+    const current = paperRef.current;
+    const remaining = current.files.filter((f) => !idSet.has(f.id));
     if (remaining.length === 0) {
       showToast('Keep at least one file in the paper.');
       return;
     }
-    const deletedCount = paper.files.length - remaining.length;
-    const deletedNames = paper.files.filter((f) => idSet.has(f.id)).map((f) => getFileBaseName(f.name));
-    const nextMain = remaining.some((f) => f.name === paper.mainFile)
-      ? paper.mainFile
+    const deletedFiles = current.files.filter((f) => idSet.has(f.id));
+    const deletedCount = deletedFiles.length;
+    const deletedNames = deletedFiles.map((f) => getFileBaseName(f.name));
+    const nextMain = remaining.some((f) => f.name === current.mainFile)
+      ? current.mainFile
       : remaining[0].name;
-    setPaper((prev) => ({
-      ...prev,
+    const nextPaper: PaperProject = {
+      ...current,
       mainFile: nextMain,
       files: remaining,
       updatedAt: new Date().toISOString(),
-    }));
+    };
+    paperRef.current = nextPaper;
+    setPaper(nextPaper);
     if (idSet.has(activeFileId)) {
       setActiveFileId(remaining[0].id);
+    }
+    // Remove explicitly deleted asset blobs so auto-recovery doesn't resurrect them on reload
+    for (const f of deletedFiles) {
+      if (f.storageKey && isSafeAssetUrl(f.assetUrl)) {
+        void fetch(`/api/assets?key=${encodeURIComponent(f.storageKey)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
     }
     setDirty(true);
     setSaveMessage('Unsaved changes');

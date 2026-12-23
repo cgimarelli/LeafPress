@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  deleteAssetBuffer,
   getAssetBuffer,
   isValidAssetKey,
   isValidPaperId,
@@ -117,6 +118,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
       console.error('POST /api/assets failed:', code || err);
       sendJson(res, 500, { error: 'Unable to store asset in Vercel Blob.' });
+    }
+    return;
+  }
+
+  if (req.method === 'DELETE') {
+    const key = params.get('key') ?? '';
+    if (!isValidAssetKey(key)) {
+      sendJson(res, 400, { error: 'Invalid asset key.' });
+      return;
+    }
+    try {
+      const deleted = await deleteAssetBuffer(key);
+      sendJson(res, 200, { deleted, key });
+    } catch (err) {
+      console.error('DELETE /api/assets failed:', err instanceof Error ? err.message : err);
+      sendJson(res, 500, { error: 'Unable to delete asset.' });
     }
     return;
   }
